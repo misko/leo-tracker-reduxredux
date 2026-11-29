@@ -68,7 +68,7 @@ export function FastScanView({ renderTracking, recordingId }: {
       try {
         const [reports, jobs] = await Promise.all([
           read<{ items: Report[] }>("/api/v1/fast-scans?limit=100", controller.signal),
-          read<{ items: Automatic[] }>("/api/v1/fast-scans/automatic", controller.signal),
+          read<{ items: Automatic[] }>("/api/v1/fast-scans/automatic?scan_kind=standard", controller.signal),
         ]);
         if (!controller.signal.aborted) {
           setItems(reports.items); setAutomatic(jobs.items);

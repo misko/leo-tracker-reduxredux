@@ -39,7 +39,7 @@ export function ScanHistoryBrowser({ selectedId, onSelect, loadAdaptive = loadCu
       busy = true;
       const results = await Promise.allSettled([
         loadAdaptive(cursor, controller.signal),
-        get<{ items: Fast[] }>("/api/v1/fast-scans/automatic", controller.signal),
+        get<{ items: Fast[] }>("/api/v1/fast-scans/automatic?scan_kind=standard", controller.signal),
       ]);
       if (!controller.signal.aborted) {
         if (results[0].status === "fulfilled") setPage(results[0].value as Page | null);

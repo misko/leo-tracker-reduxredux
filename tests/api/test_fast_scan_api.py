@@ -19,6 +19,20 @@ def test_fast_scan_publications_are_readable_and_bounded(tmp_path):
     assert client.get("/api/v1/fast-scans/automatic").json()["items"][0]["state"] == "tracking"
 
 
+def test_automatic_history_filters_by_scan_kind_before_limit(tmp_path):
+    store = FastScanStore(tmp_path)
+    standard = store.update_automatic("standard", state="complete", standard_algorithm="ALGO08v3")
+    xyz = store.update_automatic("xyz", state="complete", scan_kind="xyz")
+    client = TestClient(
+        create_app(build_fixture_repository(tmp_path), artifact_root=tmp_path, fast_scans=store)
+    )
+    url = "/api/v1/fast-scans/automatic?limit=1"
+    assert client.get(url).json() == {"items": [xyz]}
+    assert client.get(url + "&scan_kind=standard").json() == {"items": [standard]}
+    assert client.get(url + "&scan_kind=xyz").json() == {"items": [xyz]}
+    assert client.get(url + "&scan_kind=unknown").status_code == 422
+
+
 def test_orbit_png_routes_and_missing_publication(tmp_path):
     from leo.presentation.fast_scan_orbits import PLOT_NAMES
 

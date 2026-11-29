@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ScanHistoryBrowser } from "./ScanHistoryBrowser";
 
@@ -17,7 +17,7 @@ it("combines both modes chronologically and selects by stable identity", async (
   await screen.findByText("fast-new");
   const buttons = within(screen.getByRole("table")).getAllByRole("button");
   expect(buttons[0]).toHaveTextContent("fast-new");
-  expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: "fast-new", mode: "fast" }));
+  await waitFor(() => expect(select).toHaveBeenCalledWith(expect.objectContaining({ id: "fast-new", mode: "fast" })));
   fireEvent.click(buttons[1]);
   expect(select).toHaveBeenLastCalledWith(expect.objectContaining({ id: "adaptive-old", mode: "adaptive" }));
   fireEvent.change(screen.getByLabelText("Scan mode"), { target: { value: "adaptive" } });
@@ -36,12 +36,16 @@ it("polls new recordings without changing the user's selection", async () => {
 });
 
 it("identifies the assigned fast algorithm and withheld position in scan history", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ items: [{
-    ...fast, state: "complete", standard_algorithm: "ALGO08v3", decision: "withheld",
-  }] }) })));
+  const fetchStandard = vi.fn(async (url: string) => ({ ok: true, json: async () => ({
+    items: url === "/api/v1/fast-scans/automatic?scan_kind=standard"
+      ? [{ ...fast, state: "complete", standard_algorithm: "ALGO08v3", decision: "withheld" }]
+      : [{ ...fast, recording_id: "xyz-new", scan_kind: "xyz" }],
+  }) }));
+  vi.stubGlobal("fetch", fetchStandard);
   render(<ScanHistoryBrowser selectedId={fast.recording_id} onSelect={() => {}} loadAdaptive={async () => null} />);
   expect(await screen.findByRole("button", { name: /fast-new.*ALGO08v3/ })).toBeInTheDocument();
   expect(screen.getByRole("cell", { name: "position withheld" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /xyz-new/ })).not.toBeInTheDocument();
 });
 
 it("keeps fast history available when adaptive history fails", async () => {

@@ -75,6 +75,16 @@ def test_automatic_progress_is_separate_from_immutable_results(tmp_path):
         store.update_automatic("../escape", state="complete")
 
 
+def test_scoped_automatic_page_preserves_progress_and_order(tmp_path):
+    store = FastScanStore(tmp_path)
+    older = store.update_automatic("old-standard", state="complete", decision="withheld")
+    latest = store.update_automatic("new-standard", state="tracking")
+    store.update_automatic("newer-xyz", scan_kind="xyz", state="recording")
+
+    assert store.automatic_page(limit=1, scan_kind="standard") == {"items": [latest]}
+    assert store.automatic_page(scan_kind="standard") == {"items": [latest, older]}
+
+
 def test_orbit_publication_is_immutable_and_verifies_png_integrity(tmp_path):
     from leo.presentation.fast_scan_orbits import PLOT_NAMES
 

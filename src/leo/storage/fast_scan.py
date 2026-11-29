@@ -326,15 +326,24 @@ class FastScanStore:
         _fsync_directory(path.parent)
         return document
 
-    def automatic_page(self, limit=100):
+    def automatic_page(self, limit=100, *, scan_kind=None):
         if not 1 <= limit <= 100:
             raise ValueError("invalid page limit")
         paths = sorted(
             self._path("fast-scan-automatic").glob("*.json"),
             key=lambda p: p.stat().st_mtime_ns,
             reverse=True,
-        )[:limit]
-        return {"items": [self.automatic_status(p.stem) for p in paths]}
+        )
+        if scan_kind is None:
+            return {"items": [self.automatic_status(p.stem) for p in paths[:limit]]}
+        items = []
+        for path in paths:
+            status = self.automatic_status(path.stem)
+            if status is not None and status.get("scan_kind", "standard") == scan_kind:
+                items.append(status)
+                if len(items) == limit:
+                    break
+        return {"items": items}
 
     def automatic_workspace(self, recording_id):
         path = self._path("fast-scan-automatic-work", safe_id(recording_id))

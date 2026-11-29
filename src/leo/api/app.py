@@ -318,8 +318,13 @@ def create_app(
         return {"items": []} if fast_scans is None else fast_scans.page(limit=limit)
 
     @router.get("/fast-scans/automatic")
-    def fast_scan_automatic(limit: Annotated[int, Query(ge=1, le=100)] = 100):
-        return {"items": []} if fast_scans is None else fast_scans.automatic_page(limit=limit)
+    def fast_scan_automatic(
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+        scan_kind: Literal["standard", "xyz"] | None = None,
+    ):
+        if fast_scans is None:
+            return {"items": []}
+        return fast_scans.automatic_page(limit=limit, scan_kind=scan_kind)
 
     @router.get("/fast-scans/{run_id}")
     def fast_scan_detail(run_id: str):

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { FastScanView } from "./FastScanView";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+const automaticUrl = "/api/v1/fast-scans/automatic?scan_kind=standard";
 
 it.each([null, .03])("preserves CFO evidence when fast scores are missing (other score %s)", async (otherScore) => {
   const report = { run_id: "run", recording_name: "native-rate", window_count: 3,
@@ -16,7 +17,7 @@ it.each([null, .03])("preserves CFO evidence when fast scores are missing (other
       { channel: 8, receiver_id: 0, visit: 3, time_s: .9, score: .02, margin: null, cfo_hz: 1400 },
     ] };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true,
-    json: async () => url.endsWith("/automatic") ? { items: [] }
+    json: async () => url === automaticUrl ? { items: [] }
       : url.includes("?") ? { items: [report] } : report })));
   render(<FastScanView />);
   const cfoPlot = await screen.findByRole("img", { name: "RX1 CFO over time" });
@@ -66,7 +67,7 @@ it("embeds a selected recording and discovers its GLRT result after sealing", as
     policy: { mode: "gated", threshold: .0132, margin_gate: .025, strong_margin: .1 },
     rf_mapping_authorities: ["hypothesis"], time_basis: "relative", channels: [], points: [], session_id: "tracking-id" };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true, json: async () =>
-    url.endsWith("/automatic") ? { items: [{ recording_id: "selected-fast", state: published ? "tracking" : "recording" }] }
+    url === automaticUrl ? { items: [{ recording_id: "selected-fast", state: published ? "tracking" : "recording" }] }
       : url.includes("?") ? { items: published ? [report] : [] } : report })));
   await act(async () => { render(<FastScanView recordingId="selected-fast" renderTracking={id => <p>{id}</p>} />); });
   expect(screen.getByRole("status")).toHaveTextContent("recording");
@@ -90,7 +91,7 @@ it("distinguishes gated windows from GLRT activity and offers channel-colored pl
     channels: [{ channel: 8, receiver_id: 0, processed: 1, skipped: 1, active: 1, strong: 1 }],
     points: [{ channel: 8, receiver_id: 0, visit: 2, time_s: .3, score: .02, margin: .2, cfo_hz: 1000 }] };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true,
-    json: async () => url.endsWith("/automatic") ? { items: [] }
+    json: async () => url === automaticUrl ? { items: [] }
       : url.includes("?") ? { items: [report] } : report })));
   render(<FastScanView />);
   expect(await screen.findByText(/2 visits: 1 processed/)).toBeInTheDocument();
@@ -104,8 +105,8 @@ it("distinguishes gated windows from GLRT activity and offers channel-colored pl
 it("keeps shared artifacts available when the fast report request fails", async () => {
   const summary = { run_id: "run", recording_name: "capture" };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({
-    ok: url.includes("?") || url.endsWith("/automatic"), status: 503,
-    json: async () => ({items: url.endsWith("/automatic")
+    ok: url.includes("?"), status: 503,
+    json: async () => ({items: url === automaticUrl
       ? [{ recording_id: "capture", state: "complete", session_id: "shared-session" }]
       : [summary]}),
   })));
@@ -124,7 +125,7 @@ it("discovers a newly recording scan without reopening the view", async () => {
   vi.useFakeTimers();
   let jobs: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => ({ ok: true,
-    json: async () => ({ items: url.endsWith("/automatic") ? jobs : [] }) })));
+    json: async () => ({ items: url === automaticUrl ? jobs : [] }) })));
   await act(async () => { render(<FastScanView />); });
   expect(screen.queryByText("new-lower-scan")).not.toBeInTheDocument();
   jobs = [{ recording_id: "new-lower-scan", state: "recording", edge: "lower",
@@ -145,7 +146,7 @@ it("waits for the assigned v3 run while the recording has a published v2 report"
     policy: { mode: "two-scan", sample_rate_hz: 2500000 },
     rf_mapping_authorities: ["recorded"], time_basis: "relative", channels: [] };
   const fetch = vi.fn(async (url: string) => ({ ok: true, json: async () =>
-    url.endsWith("/automatic") ? { items: [{ recording_id: recording,
+    url === automaticUrl ? { items: [{ recording_id: recording,
       standard_algorithm: "ALGO08v3", state: published ? "complete" : "tracking",
       ...(published ? { run_id: v3, decision: "withheld" } : {}) }] }
       : url.includes("?") ? { items: [{ ...report, run_id: v2 }, ...(published ? [report] : [])] }
