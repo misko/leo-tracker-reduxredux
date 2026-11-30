@@ -451,6 +451,26 @@ describe("Observation Console", () => {
     window.history.replaceState(null, "", "/");
   });
 
+  it("opens a linked minute burst and retains access to the existing scan views", async () => {
+    const burst = "20261129T180103Z-01";
+    window.history.replaceState(null, "", "/?view=minute-bursts&burst=" + burst);
+    const normalFetch = fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path === "/api/v1/minute-bursts") return Response.json({items: [], schedule: {active: true}});
+      if (path === "/api/v1/minute-bursts/" + burst) {
+        return Response.json({id: burst, status: "pending_analysis", scheduled_utc_ns: 1});
+      }
+      return normalFetch(input, init);
+    }));
+    render(<App />);
+    expect(await screen.findByRole("heading", {name: "Minute bursts"})).toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "Minute bursts"})).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("button", {name: "Adaptive scans"}));
+    expect(screen.getByRole("button", {name: "Adaptive scans"})).toHaveAttribute("aria-current", "page");
+    expect(new URLSearchParams(window.location.search).has("burst")).toBe(false);
+  });
+
   it("opens a linked scan outside the history page and preserves its URL", async () => {
     window.history.replaceState(null, "", "/?keep=yes&scan_id=older-scan#results");
     const normalFetch = fetch as ReturnType<typeof vi.fn>;

@@ -1,0 +1,544 @@
+"""Capture three 200 ms rooftop channel-2 windows for one scheduled cycle."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import shutil
+import sys
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO), str(REPO / "reports/2026_11_29_rooftop_manual_id")]
+import manual_trial as trial  # noqa: E402
+
+from tools.run_satellite_id_scan import RADIO_LOCK, RESERVE, lock, write_json  # noqa: E402
+
+ROOT = Path("/srv/bulk/leo/rooftop-minute")
+SECOND = 1_000_000_000
+MINUTE = 60 * SECOND
+MAX_ATTEMPTS = 5
+SCIENCE_BYTES = 48_000_000
+TOTAL_BYTES = 54_000_000
+NEXT_GAIN_MODE = {"manual": "slow_attack", "slow_attack": "manual"}
+
+
+def read_control(root):
+    try:
+        doc = json.loads((root / "control.json").read_bytes())
+    except FileNotFoundError:
+        return dict(schema_version=1, enabled=False, updated_utc_ns=0, expires_utc_ns=0)
+    if (
+        doc.get("schema_version") != 1
+        or type(doc.get("enabled")) is not bool
+        or type(doc.get("updated_utc_ns")) is not int
+        or "expires_utc_ns" not in doc
+        or (doc["expires_utc_ns"] is not None and type(doc["expires_utc_ns"]) is not int)
+    ):
+        raise ValueError("invalid rooftop minute schedule control")
+    return doc
+
+
+def set_control(root, enabled, minutes=None):
+    if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 30):
+        raise ValueError("a bounded schedule must last between one and 30 minutes")
+    root.mkdir(parents=True, exist_ok=True)
+    now = time.time_ns()
+    expires = (now + minutes * MINUTE if minutes is not None else None) if enabled else now
+    doc = dict(schema_version=1, enabled=enabled, updated_utc_ns=now, expires_utc_ns=expires)
+    write_json(root / "control.json", doc)
+    return doc
+
+
+def enabled(root, now):
+    control = read_control(root)
+    end = control["expires_utc_ns"]
+    return control["enabled"] and (end is None or now < end)
+
+
+def slot_id(utc_ns):
+    return datetime.fromtimestamp(utc_ns // SECOND, UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish_directory(stage, target):
+    # The native verifier just hashed the science and witness files from disk.
+    # Flush every file before exposing the completed recording to an offline worker.
+    for file in stage.iterdir():
+        with file.open("rb") as stream:
+            os.fsync(stream.fileno())
+    sync_directory(stage)
+    stage.rename(target)
+    sync_directory(target.parent)
+    sync_directory(stage.parent)
+
+
+def read_verified(stage, planned_mode):
+    receipt = json.loads((stage / "verified.json").read_bytes())
+    bracket = json.loads((stage / "host-utc-bracket.json").read_bytes())
+    raw_manifest = (stage / "capture.json").read_bytes()
+    digest = hashlib.sha256(raw_manifest).hexdigest()
+    manifest = json.loads(raw_manifest)
+    mode = receipt.get("gain_mode")
+    if mode not in NEXT_GAIN_MODE or (planned_mode is not None and mode != planned_mode):
+        raise ValueError("verified gain mode disagrees with scheduled window")
+    gains = []
+    for key in ("attestation", "post_capture_attestation"):
+        attested = manifest[key]
+        gain = attested["hardware_gain_db"]
+        if (
+            attested["gain_mode"] != mode
+            or type(gain) not in (int, float)
+            or not math.isfinite(gain)
+            or (mode == "manual" and gain != 30)
+        ):
+            raise ValueError("pre/post RFIC gain readback disagrees with the capture receipt")
+        gains.append(gain)
+    required = dict(
+        schema="spf.rooftop-continuous-id-verification/v1",
+        verified=True,
+        serial=trial.roof.SERIAL,
+        requested_if_hz=trial.roof.MARKER_IF_HZ,
+        sample_rate_hz=60_000_000,
+        rf_bandwidth_hz=56_000_000,
+        frames=8,
+        acquired_frames=9,
+        samples_per_rx=12_000_000,
+        iq_bytes=SCIENCE_BYTES,
+        whole_capture_iq_bytes=TOTAL_BYTES,
+        payload_counter_interval_bracketed=True,
+        sealed_before_download=True,
+        consecutive_hardware_counters=True,
+        no_observed_overrun=True,
+        rx_restored=True,
+        source_capture_sha256=digest,
+    )
+    if any(receipt.get(k) != v for k, v in required.items()) or receipt.get("manual_gain_db") != (
+        30 if mode == "manual" else None
+    ):
+        raise ValueError("verified receipt disagrees with scheduled radio, gain, timing or size")
+    if (
+        bracket["source_capture_sha256"] != digest
+        or bracket["after_acquisition_close_utc_ns"] <= bracket["before_arm_utc_ns"]
+        or receipt["end_sample_sequence"] - receipt["first_sample_sequence"] != 12_000_000
+    ):
+        raise ValueError("host bracket or sample interval disagrees with the verified capture")
+    return digest, receipt, bracket, gains
+
+
+def receipt_digest(stage, planned_mode=None):
+    return read_verified(stage, planned_mode)[0]
+
+
+class SchedulePaused(RuntimeError):
+    pass
+
+
+@contextmanager
+def open_backend(work, prepare):
+    bench, verify, radio = trial.roof.rooftop_release()
+    if (
+        hashlib.sha256(Path(verify.__file__).read_bytes()).hexdigest()
+        != (trial.roof.MANUAL_EXTENDED_SHA256["verify"])
+    ):
+        raise ValueError("expected v0.65 continuous-burst verifier with manual gain readback")
+    ledger = work / "budget.json"
+    prior = work / "prior-50-verified.json"
+    bench.initialize(ledger, check_automation=False)
+    write_json(prior, verify.verify_capture(trial.BASELINE))
+
+    @contextmanager
+    def guard(path, *, seconds):
+        # The scheduler holds the station lock. The lower recorder also takes PPU's serial lock.
+        # Reserve each finite RF attempt in the existing v0.65 ledger before IIO opens the device.
+        prepare()
+        with bench.ledger_lock(path):
+            doc = json.loads(path.read_bytes())
+            attempt = bench.reserve(
+                doc,
+                seconds,
+                time.monotonic_ns(),
+                Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            )
+            bench.save(path, doc)
+            try:
+                yield
+            except BaseException as exc:
+                attempt.update(outcome="failed", error=repr(exc))
+                raise
+            else:
+                attempt["outcome"] = "complete"
+            finally:
+                attempt.update(ended_utc=bench.utc(), ended_monotonic_ns=time.monotonic_ns())
+                bench.save(path, doc)
+
+    capture = partial(
+        radio._capture_reference,
+        reference_lo_hz=trial.roof.MARKER_IF_HZ,
+        dwell_ms=200,
+        guard_factory=guard,
+    )
+
+    def single(stage, mode):
+        trial.roof.record_science_burst(
+            capture, stage, ledger, prior, manual_gain_db=30 if mode == "manual" else None
+        )
+
+    try:
+        yield single
+    finally:
+        with bench.ledger_lock(ledger):
+            doc = json.loads(ledger.read_bytes())
+            doc["closed_utc"] = bench.utc()
+            bench.save(ledger, doc)
+
+
+def _update(statefile, row, status, detail, **fields):
+    row.update(status=status, detail=detail, updated_utc_ns=time.time_ns(), **fields)
+    write_json(statefile, row)
+    return row
+
+
+def state_path(root, row):
+    return root / "states" / (row["id"] + ".json")
+
+
+def window_rows(at_ns, first_gain_mode):
+    cycle = slot_id(at_ns)
+    # An in-flight record written by a pre-AGC worker describes three manual captures.
+    modes = (
+        (first_gain_mode, NEXT_GAIN_MODE[first_gain_mode], first_gain_mode)
+        if first_gain_mode is not None
+        else ("manual", "manual", "manual")
+    )
+    return [
+        dict(
+            schema_version=1,
+            id=f"{cycle}-{index:02d}",
+            cycle_id=cycle,
+            window_index=index,
+            scheduled_utc_ns=at_ns,
+            attempts=0,
+            rejected_overflows=0,
+            planned_gain_mode=mode,
+            planned_manual_gain_db=30 if mode == "manual" else None,
+        )
+        for index, mode in enumerate(modes, 1)
+    ]
+
+
+def summarize(rows):
+    statuses = {row["status"] for row in rows}
+    status = next(iter(statuses)) if len(statuses) == 1 else "partial"
+    return dict(status=status, cycle_id=rows[0]["cycle_id"], windows=rows)
+
+
+def read_cadence(root):
+    path = root / "cadence.json"
+    if path.exists():
+        return json.loads(path.read_bytes())
+    # Migration from existing triplets. Their last terminal state was written at service finish.
+    last = max((root / "states").glob("????????T??????Z-??.json"), default=None)
+    if last is None:
+        return None
+    rows = [json.loads(p.read_bytes()) for p in last.parent.glob(last.name[:-7] + "??.json")]
+    if len(rows) != 3 or any(r["status"] == "capturing" for r in rows):
+        raise ValueError("previous triplet has no complete finish time")
+    finished = max(r["updated_utc_ns"] for r in rows)
+    doc = dict(
+        schema_version=1,
+        cycle_id=rows[0]["cycle_id"],
+        clock_source="prior_window_states",
+        finished_utc_ns=finished,
+        next_eligible_utc_ns=finished + MINUTE,
+        host_boot_id=None,
+        next_eligible_monotonic_ns=None,
+    )
+    modes = [r.get("planned_gain_mode") for r in sorted(rows, key=lambda r: r["window_index"])]
+    if modes[0] in NEXT_GAIN_MODE and modes[1] == NEXT_GAIN_MODE[modes[0]]:
+        doc["next_first_gain_mode"] = modes[1]
+    write_json(path, doc)
+    return doc
+
+
+def wait_for_cadence(root, clock, monotonic, boot, sleep):
+    cadence = read_cadence(root)
+    while cadence is not None:
+        if not enabled(root, clock()):
+            return False
+        if cadence["host_boot_id"] == boot:
+            remaining = cadence["next_eligible_monotonic_ns"] - monotonic()
+        else:
+            remaining = cadence["next_eligible_utc_ns"] - clock()
+        if remaining <= 0:
+            break
+        # A reload can fire OnActiveSec early. Sleep under the capture lock, outside the RF lock.
+        sleep(min(1, remaining / SECOND))
+    return enabled(root, clock())
+
+
+def evidence(stage, planned_mode, previous=None):
+    digest, receipt, bracket, gains = read_verified(stage, planned_mode)
+    before, after = bracket["before_arm_utc_ns"], bracket["after_acquisition_close_utc_ns"]
+    gap_bracket = None
+    if previous:
+        # Physical science start lies between the pre-arm callback and close minus 225 ms.
+        # Each finite acquisition includes 200 ms of science and a 25 ms tail witness.
+        gap_bracket = [
+            max(0, before - previous["after_acquisition_close_utc_ns"] + 25_000_000),
+            after - previous["before_arm_utc_ns"] - 425_000_000,
+        ]
+        if gap_bracket[1] < gap_bracket[0]:
+            gap_bracket = None  # host UTC bounds do not establish this separation
+    return dict(
+        capture_manifest_sha256=digest,
+        capture_mode="independent",
+        gain_mode=receipt["gain_mode"],
+        manual_gain_db=receipt.get("manual_gain_db"),
+        gain_before_db=gains[0],
+        gain_after_db=gains[1],
+        previous_gap_samples=None,
+        previous_gap_host_bracket_ns=gap_bracket,
+        before_arm_utc_ns=before,
+        after_acquisition_close_utc_ns=after,
+        first_sample_sequence=receipt["first_sample_sequence"],
+        end_sample_sequence=receipt["end_sample_sequence"],
+    )
+
+
+def restoration_uncertain(stage):
+    if not stage.is_dir():
+        return False  # The pinned recorder creates its output before opening IIO.
+    try:
+        doc = json.loads((stage / "capture.json").read_bytes())
+    except (FileNotFoundError, ValueError):
+        return True
+    if doc.get("cleanup_errors"):
+        return True
+    restore = doc.get("restoration")
+    return restore is not None and restore.get("verified") is not True
+
+
+def acquire(root, work, rows, backend, prepare, sleep):
+    handoff = {}
+    with backend(work, prepare) as single:
+        for row in rows:
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                prepare()
+                stage = work / f"window-{row['window_index']:02d}-attempt-{attempt:02d}"
+                _update(
+                    state_path(root, row),
+                    row,
+                    "capturing",
+                    "Acquiring independent 200 ms",
+                    attempts=attempt,
+                )
+                try:
+                    single(stage, row["planned_gain_mode"])
+                except OSError as exc:
+                    if not stage.is_dir() or not trial.rejected_overflow(exc, stage):
+                        raise
+                    _update(
+                        state_path(root, row),
+                        row,
+                        "capturing",
+                        "Dropped overflow with verified restoration",
+                        rejected_overflows=row["rejected_overflows"] + 1,
+                    )
+                    if attempt == MAX_ATTEMPTS:
+                        _update(
+                            state_path(root, row), row, "failed", "Restored DMA overflows exhausted"
+                        )
+                    else:
+                        sleep(1)
+                else:
+                    previous = handoff.get(str(row["window_index"] - 1))
+                    fields = evidence(
+                        stage, row["planned_gain_mode"], previous and previous["fields"]
+                    )
+                    handoff[str(row["window_index"])] = dict(stage=stage.name, fields=fields)
+                    write_json(work / "handoff.json", handoff)
+                    break
+
+
+def finish(root, cursor, status, detail, clock, monotonic, boot):
+    first_gain_mode = cursor.get("first_gain_mode")
+    rows = window_rows(cursor["scheduled_utc_ns"], first_gain_mode)
+    work = root / "attempts" / rows[0]["cycle_id"]
+    handoff_file = work / "handoff.json"
+    handoff = json.loads(handoff_file.read_bytes()) if handoff_file.exists() else {}
+    for row in rows:
+        path = state_path(root, row)
+        if path.exists():
+            row.update(json.loads(path.read_bytes()))
+        index = row["window_index"]
+        entry = handoff.get(str(index))
+        if not entry and row.get("status") == "capturing" and row["attempts"]:
+            stage = work / f"window-{index:02d}-attempt-{row['attempts']:02d}"
+            if restoration_uncertain(stage):
+                set_control(root, False)
+                detail = "Capture paused because receiver restoration could not be verified"
+            elif (stage / "verified.json").exists() and (stage / "host-utc-bracket.json").exists():
+                # Interruption after the native verifier returned but before the handoff commit.
+                previous = handoff.get(str(index - 1))
+                try:
+                    fields = evidence(
+                        stage, row["planned_gain_mode"], previous and previous["fields"]
+                    )
+                except (ValueError, KeyError, OSError):
+                    pass
+                else:
+                    entry = handoff[str(index)] = dict(stage=stage.name, fields=fields)
+                    write_json(handoff_file, handoff)
+        if entry:
+            target = root / "recordings" / row["id"]
+            fields = entry["fields"]
+            stage = target if target.exists() else work / entry["stage"]
+            if receipt_digest(stage, row["planned_gain_mode"]) != fields["capture_manifest_sha256"]:
+                raise ValueError("published capture disagrees with prepared handoff")
+            if not target.exists():
+                publish_directory(stage, target)
+            _update(path, row, "verified", "Verified science and tail witness", **fields)
+        elif row.get("status") in (None, "capturing"):
+            _update(path, row, status, detail)
+    # Persist the end of the group before dropping the durable handoff. OnUnitInactiveSec
+    # normally provides the wait. This floor also survives timer restarts and daemon reloads.
+    path = root / "cadence.json"
+    previous = json.loads(path.read_bytes()) if path.exists() else {}
+    if previous.get("cycle_id") != rows[0]["cycle_id"]:
+        finished = clock()
+        write_json(
+            path,
+            dict(
+                schema_version=1,
+                cycle_id=rows[0]["cycle_id"],
+                clock_source="capture_finish",
+                finished_utc_ns=finished,
+                next_eligible_utc_ns=finished + MINUTE,
+                host_boot_id=boot,
+                next_first_gain_mode=(
+                    NEXT_GAIN_MODE[first_gain_mode] if first_gain_mode else "manual"
+                ),
+                next_eligible_monotonic_ns=monotonic() + MINUTE,
+            ),
+        )
+    (root / ".inflight.json").unlink()
+    sync_directory(root)
+    return summarize(rows)
+
+
+def capture_slot(
+    root,
+    station_lock=RADIO_LOCK,
+    *,
+    backend=open_backend,
+    clock=time.time_ns,
+    monotonic=time.monotonic_ns,
+    sleep=time.sleep,
+    disk_usage=shutil.disk_usage,
+    boot_id=None,
+):
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        local_lock = lock(root / ".capture.lock", wait=False)
+        local_lock.__enter__()
+    except BlockingIOError:
+        return {"status": "busy"}
+    try:
+        boot = boot_id or Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        cursor = root / ".inflight.json"
+        if cursor.exists():
+            return finish(
+                root,
+                json.loads(cursor.read_bytes()),
+                "failed",
+                "Capture process interrupted before verification",
+                clock,
+                monotonic,
+                boot,
+            )
+        if not enabled(root, clock()) or not wait_for_cadence(root, clock, monotonic, boot, sleep):
+            return {"status": "paused"}
+        at_ns = clock()
+        for folder in ("states", "recordings", "attempts"):
+            (root / folder).mkdir(exist_ok=True)
+        previous = read_cadence(root) or {}
+        first_gain_mode = previous.get("next_first_gain_mode", "manual")
+        rows = window_rows(at_ns, first_gain_mode)
+        if state_path(root, rows[0]).exists():
+            return summarize([json.loads(state_path(root, row).read_bytes()) for row in rows])
+        work = root / "attempts" / rows[0]["cycle_id"]
+        plan = {"scheduled_utc_ns": at_ns, "first_gain_mode": first_gain_mode}
+        write_json(cursor, plan)
+        if disk_usage(root).free < RESERVE + 6 * TOTAL_BYTES:
+            return finish(
+                root, plan, "skipped", "Bulk storage reserve reached", clock, monotonic, boot
+            )
+        work.mkdir()
+        for row in rows:
+            _update(state_path(root, row), row, "capturing", "Waiting for station radio lock")
+
+        def prepare():
+            if not enabled(root, clock()):
+                raise SchedulePaused("Schedule paused or bounded run expired")
+
+        status, detail = "failed", "Capture ended before the window verified"
+        try:
+            with lock(station_lock, wait=False):
+                prepare()
+                acquire(root, work, rows, backend, prepare, sleep)
+        except BlockingIOError as exc:
+            if any(row["attempts"] for row in rows):
+                detail = repr(exc)
+            else:
+                status, detail = "skipped", "Station radio lock is occupied"
+        except SchedulePaused as exc:
+            status, detail = "skipped", str(exc)
+        except Exception as exc:
+            detail = repr(exc)[:1200]
+        return finish(root, plan, status, detail, clock, monotonic, boot)
+    finally:
+        local_lock.__exit__(None, None, None)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    commands = parser.add_subparsers(dest="command", required=True)
+    arm = commands.add_parser("arm")
+    span = arm.add_mutually_exclusive_group(required=True)
+    span.add_argument("--minutes", type=int, choices=range(1, 31), metavar="1..30")
+    span.add_argument("--until-paused", action="store_true")
+    commands.add_parser("pause")
+    commands.add_parser("status")
+    runner = commands.add_parser("capture")
+    runner.add_argument("--station-lock", type=Path, default=RADIO_LOCK)
+    args = parser.parse_args()
+    if args.root.resolve().is_relative_to("/mnt/qnap01"):
+        parser.error("QNAP recordings are read-only")
+    if args.root.resolve().is_relative_to("/srv/bulk") and not Path("/srv/bulk").is_mount():
+        parser.error("bulk storage is not mounted")
+    if args.command == "capture":
+        result = capture_slot(args.root, args.station_lock)
+    elif args.command == "status":
+        result = {**read_control(args.root), "active": enabled(args.root, time.time_ns())}
+    else:
+        result = set_control(args.root, args.command == "arm", getattr(args, "minutes", None))
+    print(json.dumps(result), flush=True)
+    return int(result.get("status") in ("failed", "partial"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

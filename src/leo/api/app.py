@@ -15,9 +15,9 @@ from leo.api.adaptive_tle_position import adaptive_tle_position_router
 from leo.api.artifacts import RegisteredArtifactError, RegisteredArtifactResolver
 from leo.api.blind_regional import blind_regional_router
 from leo.api.fast_scan_orbits import fast_scan_orbit_router
-from leo.api.graph_position import graph_position_router
 from leo.api.fast_standard_analysis import standard_analysis_router
-from leo.storage.fast_standard_analysis import FastStandardAnalysisStore
+from leo.api.graph_position import graph_position_router
+from leo.api.minute_bursts import MinuteBursts, minute_burst_router
 from leo.api.native_recordings import native_recording_router
 from leo.api.partial_band import partial_band_router
 from leo.api.position_methods import position_methods_router
@@ -234,6 +234,7 @@ from leo.scanner.persistent_hop_tracking import (
     PersistentHopTrackingDetailV1,
     PersistentHopTrackingPresentationReader,
 )
+from leo.storage.fast_standard_analysis import FastStandardAnalysisStore
 
 
 def create_app(
@@ -262,6 +263,7 @@ def create_app(
     adaptive_hop_analysis: AdaptiveHopAnalysisPresentationReader | None = None,
     partial_band_analysis: PartialBandReader | None = None,
     fast_scans: FastScanReports | None = None,
+    minute_bursts: MinuteBursts | None = None,
     graph_positions: GraphPositions | None = None,
     shared_fast_scans: SharedFastScanReader | None = None,
     capture_control: OperatorCaptureControl | None = None,
@@ -287,6 +289,7 @@ def create_app(
         openapi_url=None,
     )
     resolver = RegisteredArtifactResolver(artifact_root)
+    app.include_router(minute_burst_router(minute_bursts))
     app.include_router(partial_band_router(partial_band_analysis))
     app.include_router(shared_fast_scan_router(shared_fast_scans))
     app.include_router(native_recording_router(native_recordings))

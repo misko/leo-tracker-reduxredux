@@ -51,6 +51,7 @@ import { StandardAnalysis } from "./StandardAnalysis";
 import { NativeRecordings } from "./NativeRecordings";
 import { PositionErrorPanel } from "./PositionErrorPanel";
 import { FastScanView } from "./FastScanView";
+import { MinuteBursts } from "./MinuteBursts";
 import type {
   AnalysisState,
   ActiveQueueV1,
@@ -73,13 +74,17 @@ const analysisStates: Array<[string, string]> = [
   ["no_result", "No result"],
 ];
 
-type PrimaryView = "adaptive" | "position-error" | "legacy" | "recordings" | "queue" | "native" | "sky" | "tle";
+type PrimaryView = "adaptive" | "position-error" | "legacy" | "recordings" | "queue" | "native" | "sky" | "tle" | "minute-bursts";
 
 export default function App() {
-  const [view, setView] = useState<PrimaryView>("adaptive");
+  const [view, setView] = useState<PrimaryView>(() =>
+    new URLSearchParams(window.location.search).get("view") === "minute-bursts" ? "minute-bursts" : "adaptive"
+  );
   useEffect(() => {
     const restoreScanView = () => {
-      if (new URLSearchParams(window.location.search).has("scan_id")) setView("adaptive");
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("view") === "minute-bursts") setView("minute-bursts");
+      else if (params.has("scan_id")) setView("adaptive");
     };
     window.addEventListener("popstate", restoreScanView);
     return () => window.removeEventListener("popstate", restoreScanView);
@@ -214,7 +219,19 @@ export default function App() {
       <Header
         status={status}
         view={view}
-        onView={setView}
+        onView={next => {
+          const url = new URL(window.location.href);
+          if (next === "minute-bursts") {
+            url.searchParams.delete("scan_id");
+            url.searchParams.delete("scan_kind");
+            url.searchParams.set("view", next);
+          } else if (url.searchParams.get("view") === "minute-bursts") {
+            url.searchParams.delete("view");
+            url.searchParams.delete("burst");
+          }
+          if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
+          setView(next);
+        }}
         lastRecordingAt={lastRecordingAt}
         reprocessEnabled={reprocessEnabled}
         captureControl={captureControl}
@@ -223,7 +240,7 @@ export default function App() {
         onStartCapture={() => void updateCapture("start")}
         onStopCapture={() => void updateCapture("stop")}
       />
-      {view === "adaptive" ? (
+      {view === "minute-bursts" ? <MinuteBursts /> : view === "adaptive" ? (
         <AdaptiveScannerView />
       ) : view === "position-error" ? (
         <PositionErrorPanel />
@@ -331,6 +348,8 @@ function Header({
           onClick={() => onView("position-error")}>
           Adaptive scans position error
         </button>
+        <button type="button" aria-current={view === "minute-bursts" ? "page" : undefined}
+          onClick={() => onView("minute-bursts")}>Minute bursts</button>
         <button
           type="button"
           aria-current={view === "recordings" ? "page" : undefined}

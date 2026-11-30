@@ -1,0 +1,24 @@
+[Unit]
+Description=Analyze verified one-minute rooftop observations and publish ID and X results
+RequiresMountsFor=/srv/bulk/leo/rooftop-minute
+ConditionPathIsMountPoint=/srv/bulk
+
+[Service]
+Type=oneshot
+User=leo
+Group=leo
+WorkingDirectory=/opt/leo-rooftop-minute/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONPATH=/opt/leo-rooftop-minute/current/src:/opt/leo-rooftop-minute/current
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=4
+Environment=MPLCONFIGDIR=/srv/bulk/leo/rooftop-minute/work/matplotlib
+ExecStart=/opt/leo-xyz/runtime/venv/bin/python tools/publish_rooftop_minutes.py
+TimeoutStartSec=15min
+Nice=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/bulk/leo/rooftop-minute/work /srv/bulk/leo/rooftop-minute/reports
+UMask=0027
