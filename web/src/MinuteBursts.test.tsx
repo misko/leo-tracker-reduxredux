@@ -17,6 +17,7 @@ it("opens the published random-frame frequency PNG and keeps the synchronization
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
     ? {items:[row],schedule:null} : {...row,recording,report:withFits}})));
   render(<MinuteBursts/>);
+  expect(await screen.findByText("This report predates the random-frame X/Y analysis.")).toBeInTheDocument();
   const image=await screen.findByRole("img",{name:fit.label});
   const url=base+"/"+id+"/artifacts/"+fit.name;
   expect(image).toHaveAttribute("src",url);
@@ -24,6 +25,48 @@ it("opens the published random-frame frequency PNG and keeps the synchronization
   expect(screen.getByLabelText("Plot")).toHaveValue(fit.name);
   fireEvent.change(screen.getByLabelText("Plot"),{target:{value:"overview.png"}});
   expect(screen.getByRole("img",{name:"Frame search"})).toHaveAttribute("src",base+"/"+id+"/artifacts/overview.png");
+});
+
+it("prioritizes the first fitted clock's signed motion, agreement, counts and PNG",async()=>{
+  const result=(supported_bits:number, agreement:number) => ({supported_bits,agreement,changing_bits:3});
+  const bands={static:result(12,0.6),moving:result(20,0.71),free_bit:result(13,0.62)};
+  const x={midpoint_m:-2938214,velocity_mps:4656.25,bands:{fit:bands,dynamic:bands,extrapolated:bands},
+    consensus_supported_bits:18,consensus_changing_bits:4,consensus_moving_only_bits:3};
+  const y={...x,velocity_mps:-5093.75,bands:{...x.bands,fit:{...bands,moving:result(0,0.59)}}};
+  const motion={status:"measured",measured_clocks:1,supported_by_clock:[{clock:2,x:20,y:0}]};
+  const sparse={...report.clocks[0],xy_motion:{status:"insufficient_frames",eligible_frames:3,reason:"Only 3 eligible frames."}};
+  const measured={...report.clocks[0],clock:2,confirmed_id:31660,
+    xy_motion:{status:"analyzed",eligible_frames:145,axes:{X:x,Y:y}}};
+  const plot={name:"clock-02-xy-motion.png",label:"Held-out X and Y agreement · clock 2",kind:"png"};
+  const stats={name:"clock-02-xy-motion.json",label:"Clock 2 X/Y motion data",kind:"json"};
+  const withMotion={...report,xy_motion:motion,clocks:[sparse,measured],artifacts:[...report.artifacts,plot,stats]};
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
+    ? {items:[{...row,clock_count:2,xy_motion:motion}]} : {...row,report:withMotion,recording}})));
+  render(<MinuteBursts/>);
+  expect(await screen.findByText("Only 3 eligible frames.")).toBeInTheDocument();
+  expect(screen.getByText("C2 · 20 / 0")).toBeInTheDocument();
+  const clock=within(screen.getByRole("region",{name:"Motion for clock 2"}));
+  expect(clock.getByText("145 eligible frames")).toBeInTheDocument();
+  expect(clock.getByText("Clock 2 · ID 31660")).toBeInTheDocument();
+  const table=within(clock.getByRole("table",{name:"Fitted coordinates and held-out predictions"}));
+  expect(within(table.getByRole("row",{name:/Fitted velocity/})).getByText(/-5,093.8/)).toBeInTheDocument();
+  expect(within(table.getByRole("row",{name:/Supported positions/})).getByText("12 → 0")).toBeInTheDocument();
+  expect(within(table.getByRole("row",{name:/Held-out RF sign agreement/})).getByText("60% → 71%")).toBeInTheDocument();
+  expect(screen.getByRole("img",{name:plot.label})).toHaveAttribute("src",base+"/"+id+"/artifacts/"+plot.name);
+  fireEvent.click(screen.getByText("Analysis files"));
+  expect(screen.getByRole("link",{name:stats.label})).toHaveAttribute("href",base+"/"+id+"/artifacts/"+stats.name);
+});
+
+it("shows the no-clock motion reason and status PNG without inventing axis estimates",async()=>{
+  const motion={status:"no_clock",measured_clocks:0,supported_by_clock:[]};
+  const plot={name:"xy-motion.png",label:"X and Y motion availability",kind:"png"};
+  const empty={...row,status:"no_clock",clock_count:0,accepted_frames:0,xy_motion:motion};
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
+    ? {items:[empty]} : {...empty,recording,report:{clocks:[],xy_motion:motion,artifacts:[...report.artifacts,plot]}}})));
+  render(<MinuteBursts/>);
+  expect(await screen.findByText(/Motion fitting requires a verified frame clock/)).toBeInTheDocument();
+  expect(screen.queryByText("Fitted velocity (m/s)")).not.toBeInTheDocument();
+  expect(screen.getByRole("img",{name:plot.label})).toHaveAttribute("src",base+"/"+id+"/artifacts/"+plot.name);
 });
 
 it("labels verified manual and slow AGC receipts, planned attempts and endpoint readbacks",async()=>{
@@ -102,7 +145,7 @@ it("separates measured RF power, isolated preamble pairs and untested payload fo
   expect(within(table).getByText("Pairs · no clock")).toBeInTheDocument();
   expect(within(table).getByRole("cell",{name:"-33.5"})).toBeInTheDocument();
   expect(within(table).getByRole("cell",{name:"2"})).toBeInTheDocument();
-  expect(within(table).getAllByRole("cell",{name:"—"})).toHaveLength(5);
+  expect(within(table).getAllByRole("cell",{name:"—"})).toHaveLength(6);
   expect(screen.getByText("Qualified preamble SINR").nextElementSibling).toHaveTextContent("Unavailable");
   expect(within(screen.getByRole("list",{name:"Independent payload checks"})).getAllByText("Not reached")).toHaveLength(2);
   expect(screen.queryByText("The detailed quality measurements for this window are unavailable.")).not.toBeInTheDocument();

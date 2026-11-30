@@ -23,9 +23,15 @@ On each acquired clock the analyzer randomly assigns all nominal frame opportuni
 
 The dashed line on the frequency plot is a separate descriptive estimate fitted to all available training preambles after validation. Colored points show predictions for each excluded fold. The existing ID and X payload analyses use the corrected accepted frames and keep their own consistency and control checks.
 
+## Random-frame X and Y motion
+
+For each acquired frame clock, the decoder compares a fixed Earth-centered, Earth-fixed coordinate with a coordinate moving at constant velocity during the 200 ms window. It fits X and Y separately from the measured phase evidence. Each eligible frame belongs to one of four balanced random sets. For each set the decoder fits on the other three and scores predictions against the frame measurements in the excluded set. The fit uses bits 63–37. Bits 36–29 show how the model predicts positions below the fitted range. The same frames and four signal placements are used for the fixed, moving, and independent constant-bit predictors.
+
+The per-clock statistics give midpoint coordinates in metres, velocity components in metres per second, held-out sign agreement, and counts of supported and changing bit positions. The midpoint and velocity use all eligible frames. A position qualifies when the target's mean signed agreement is positive and exceeds all three displaced controls in each held-out fold. A changing bit also needs evidence for both predicted values. Two additional random partitions test how sensitive the result is to the frame assignment. Sign agreement measures how well a model predicts noisy RF observations. These fits can support individual position bits without yielding a validated spacecraft position.
+
 ## WebUI and archive
 
-Open **Minute bursts**, select a published recording, and use **Plot** to switch images. The default image for a report containing it is `random-linear-fits.png`. If acquisition finds no clock, the image explains why a fit is unavailable. The archive retains `overview.png` and the per-clock payload plots. A direct link to a particular recording has the form `/?view=minute-bursts&burst=<recording-id>`.
+Open **Minute bursts** and select a published recording to inspect its X/Y motion results. Use **Plot** to see held-out agreement by bit, frame synchronization, or the frequency fit. The motion result explains when a window has no frame clock or a clock has too few eligible observations. A direct link to a recording has the form `/?view=minute-bursts&burst=<recording-id>`.
 
 Each result is sealed before it becomes visible. The detail endpoint at `/api/v1/minute-bursts/<recording-id>` lists the images and their hashes. The PNG and the synchronization ledger are available under `/api/v1/minute-bursts/<recording-id>/artifacts/`. The ledger records the holdout method, the per-fold fits, the full-window estimate, and each target and control measurement. Previously published reports keep their original contents.
 

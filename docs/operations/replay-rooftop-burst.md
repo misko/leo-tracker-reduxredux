@@ -33,7 +33,7 @@ Rerunning the same command recomputes the analysis and verifies the existing fil
 .venv/bin/python -m pytest -q tests/tools/test_rooftop_burst_reference.py
 ```
 
-## Scheduled manual-gain and AGC ID and X reports
+## Scheduled manual-gain and AGC payload reports
 
 The scheduled worker analyzes each verified 200 ms window independently, including windows recorded in the same three-burst cycle. To replay a window manually, pass its recording and a dedicated output directory.
 
@@ -45,6 +45,8 @@ The worker checks the capture manifest, verification receipt and eight science r
 
 | Artifact | Interpretation |
 |---|---|
+| `clock-NN-xy-motion.png`, `clock-NN-xy-motion.json` | Per-clock X/Y predictions on randomly held-out frames, including the fixed and moving coordinate comparisons. See the [motion metrics](rooftop-minute-analysis.md#random-frame-x-and-y-motion). |
+| `xy-motion.png` | Motion-fit status for a recording where no frame clock qualified. |
 | `random-linear-fits.png` | Random test-frame predictions and the whole-window digital frequency correction for each clock. An explicit status image is available when the receiver finds no clock. |
 | `overview.png`, `synchronization.json` | Frame starts, digital correction and controls. A quiet window gets a `no_clock` report when no periodic clock qualifies. |
 | `clock-NN-bits.png`, `clock-NN-frames.csv` | One row per opportunity. The 17-carrier phase measurement runs from −1 (favors one) to +1 (favors zero). Blank cells lack a measurement. ID runs from ID15 (MSB) to ID0 (LSB). X runs from X63 (sign/MSB) to X0 (LSB). |

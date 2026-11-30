@@ -100,6 +100,16 @@ def test_no_clock_publication_is_atomic_repeatable_and_verified(tmp_path, monkey
     result = worker.run(burst, output)
     assert result["status"] == "no_clock" and result["stable_x_bits"] == 0
     assert result["clocks"] == result["confirmed_ids"] == []
+    assert result["xy_motion"] == {
+        "status": "no_clock",
+        "method": "random-frame-xy-motion-v1",
+        "measured_clocks": 0,
+        "supported_by_clock": [],
+    }
+    xy_index = json.loads((output / "xy-motion.json").read_bytes())
+    assert xy_index["schema"] == "leo.rooftop-xy-motion/v1"
+    assert xy_index["manifest_sha256"] == source["manifest_sha256"] and xy_index["clocks"] == []
+    assert (output / "xy-motion.png").read_bytes().startswith(b"\x89PNG")
     fit = next(a for a in result["artifacts"] if a["name"] == "random-linear-fits.png")
     assert fit["kind"] == "png" and fit["label"] == "Random-frame and full-window frequency fits"
     assert (output / fit["name"]).read_bytes().startswith(b"\x89PNG")
@@ -143,6 +153,38 @@ def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
         "track_products",
         lambda d, n, t, a, i: dict(clock=n, confirmed_id=i, accepted_frames=1, eligible_frames=1),
     )
+    # This test exercises publication and sealing with independent decisions for the two clocks.
+    models = {key: {"score": [0.25] * 35} for key in ("static", "moving", "free_bit")}
+
+    def motion(_, n, data):
+        if n == 2:
+            return dict(
+                status="insufficient_frames",
+                reason="Insufficient eligible frames",
+                eligible_frames=1,
+                axes={},
+            )
+        return dict(
+            status="analyzed",
+            eligible_frames=36,
+            bit_indices_lsb0=list(range(29, 64)),
+            axes={
+                axis: dict(
+                    midpoint_m=-1.0,
+                    velocity_mps=4321,
+                    bands={
+                        "fit": {"moving": {"supported_bits": count}},
+                    },
+                    per_bit=models,
+                    consensus_supported_bits=count,
+                    consensus_changing_bits=0,
+                    consensus_moving_only_bits=0,
+                )
+                for axis, count in (("X", 3), ("Y", 5))
+            },
+        )
+
+    monkeypatch.setattr(worker.xy_motion, "analyze", motion)
     record = worker.analyze(
         tmp_path,
         tmp_path,
@@ -162,6 +204,23 @@ def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
     assert [c["clock"] for c in record["clocks"]] == [1, 2]
     assert all(c["stable_bits"] == [] for c in record["clocks"])
     assert sum(a["name"] == "random-linear-fits.png" for a in record["artifacts"]) == 1
+    assert record["xy_motion"]["supported_by_clock"] == [{"clock": 1, "x": 3, "y": 5}]
+    assert (
+        record["xy_motion"]["status"] == "measured" and record["xy_motion"]["measured_clocks"] == 1
+    )
+    first, second = [c["xy_motion"] for c in record["clocks"]]
+    assert first["axes"]["X"]["velocity_mps"] == 4321 and "per_bit" not in first["axes"]["X"]
+    assert second["status"] == "insufficient_frames" and second["axes"] == {}
+    index = json.loads((tmp_path / "xy-motion.json").read_bytes())
+    for entry in index["clocks"]:
+        detail = json.loads((tmp_path / entry["json"]).read_bytes())
+        assert detail["schema"] == "leo.rooftop-xy-motion-clock/v1"
+        assert detail["clock"] == entry["clock"] and detail["status"] == entry["status"]
+        assert detail["manifest_sha256"] == index["manifest_sha256"]
+        assert (tmp_path / entry["png"]).read_bytes().startswith(b"\x89PNG")
+    assert not (tmp_path / "xy-motion.png").exists()
+    detail = json.loads((tmp_path / index["clocks"][0]["json"]).read_bytes())
+    assert detail["axes"]["Y"]["per_bit"]["moving"]["score"] == [0.25] * 35
 
 
 def test_csv_bit_signs_and_matched_ranks_use_the_same_order(tmp_path):
@@ -192,4 +251,23 @@ def test_worker_staging_contains_grid_source_and_scientific_modules():
     files = worker.runtime_files()
     assert "reports/2026_11_29_rooftop_motion_fit/grid.cc" in files
     assert "tools/rooftop_burst_replay/channel_reference.py" in files
+    assert "tools/rooftop_burst_replay/xy_motion.py" in files
     assert all((worker.ROOT / p).is_file() and not Path(p).is_absolute() for p in files)
+
+
+def test_legacy_sealed_report_without_xy_motion_remains_readable(tmp_path):
+    path = tmp_path / "overview.png"
+    path.write_bytes(b"historic image")
+    source = {"manifest_sha256": "0" * 64}
+    report = {
+        "schema": "leo.rooftop-minute-analysis/v1",
+        "source": source,
+        "artifacts": [
+            dict(name=path.name, sha256=worker.digest(path), byte_count=path.stat().st_size)
+        ],
+    }
+    worker.write(tmp_path / "summary.json", report)
+    worker.write(tmp_path / "sha256.json", {p.name: worker.digest(p) for p in tmp_path.iterdir()})
+    original = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert worker.verify_report(tmp_path, source) == report
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original

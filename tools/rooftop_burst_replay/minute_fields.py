@@ -66,7 +66,7 @@ def read_track(reader, track, rate):
     clean_targets = xyz.clean_apertures({s: (0, ()) for s in starts}, reader.rails)
     shared = np.array([s in clean for s in starts], dtype=bool)
     shifts = [clean[s][1] for s in starts[shared]]
-    evidence = stable_x.measure_evidence(reader, starts[shared], cfos[shared], shifts)
+    evidence, y_phase = stable_x.measure_xy_evidence(reader, starts[shared], cfos[shared], shifts)
     eligible = np.zeros(length, dtype=bool)
     eligible[active] = shared
     clipped = np.zeros(length, dtype=bool)
@@ -109,6 +109,7 @@ def read_track(reader, track, rate):
         signed=signed,
         ranks=ranks,
         evidence=evidence,
+        xy_evidence=np.stack((evidence[:, stable_x.METHODS.index("17_unit")], y_phase), axis=1),
         words=words,
         markers=markers,
         phases=phases,

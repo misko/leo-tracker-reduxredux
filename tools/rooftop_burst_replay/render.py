@@ -125,6 +125,62 @@ def _recording_label(source):
     return f"{name}   ·   Ch {channel} ({center / 1e6:.3f} MHz IF)"
 
 
+def _xy_motion_figure(source, number, result):
+    title = "X and Y predictions on randomly held-out frames"
+    recording = _recording_label(source)
+    if result is None:
+        return _empty(title, f"{recording}\nNo periodic frame clock passed acquisition.")
+    caption = f"{recording}   ·   Clock {number}   ·   {result['eligible_frames']} eligible frames"
+    if result["status"] != "analyzed":
+        return _empty(title, f"{caption}\n{result['reason']}")
+
+    bits = result["bit_indices_lsb0"]
+    fig = Figure(figsize=(10, 6.5), facecolor="white")
+    fig.subplots_adjust(left=0.092, right=0.965, top=0.74, bottom=0.145, hspace=0.42)
+    fig.suptitle(title, x=0.092, y=0.97, ha="left", fontsize=17, weight="bold")
+    fig.text(0.092, 0.9, caption, fontsize=11)
+    panels = fig.subplots(2, sharex=True, sharey=True)
+    for axis, panel in zip(("X", "Y"), panels, strict=True):
+        values = result["axes"][axis]
+        panel.axvspan(28.5, 36.5, color="#e6edf2", zorder=0)
+        panel.axhline(0, color=GREY, lw=0.8)
+        for model, label, color, style in (
+            ("moving", "Constant velocity", TEAL, "-"),
+            ("static", "Fixed coordinate", ORANGE, "--"),
+            ("free_bit", "Independent fixed bit", BLUE, ":"),
+        ):
+            panel.plot(
+                bits, values["per_bit"][model]["score"], style, color=color, lw=1.9, label=label
+            )
+        panel.set_title(f"{axis}63 (MSB)", loc="left", fontsize=10)
+        panel.set_title(f"{axis}0 (LSB) outside view →", loc="right", fontsize=10)
+        panel.set_ylabel(f"{axis} agreement")
+        panel.grid(axis="y", color="#dee4e8", lw=0.6)
+        panel.spines[["right", "top"]].set_visible(False)
+    handles, labels = panels[0].get_legend_handles_labels()
+    fig.legend(
+        handles, labels, ncols=3, loc="upper left", bbox_to_anchor=(0.083, 0.87), frameon=False
+    )
+    panels[-1].set(
+        xlim=(63.5, 28.5),
+        ylim=(-1.04, 1.04),
+        xticks=[63, 59, 55, 51, 47, 43, 39, 37, 35, 32, 29],
+        xlabel="Position bit index",
+    )
+    fig.text(
+        0.092,
+        0.035,
+        "Higher signed agreement indicates stronger measured phase support. "
+        "Shading marks bits 36–29 excluded from fitting.",
+        fontsize=9.7,
+    )
+    return fig
+
+
+def render_xy_motion(path, source, number, result):
+    _xy_motion_figure(source, number, result).savefig(path, dpi=145)
+
+
 def _frequency_figure(source, sync):
     title = f"{_recording_label(source)}   ·   Linear frequency correction"
     tracks = sync["tracks"]

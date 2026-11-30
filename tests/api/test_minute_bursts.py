@@ -108,6 +108,59 @@ def test_keyset_history_and_expired_and_unlimited_schedule(tmp_path):
     assert http.get(path + "/not-an-id").status_code == 422
 
 
+def test_motion_history_preserves_clock_identity_and_only_serves_registered_outputs(tmp_path):
+    root = "reports/" + ID
+    http = client(tmp_path)
+    base = "/api/v1/minute-bursts"
+    manifest = "source"
+    publish_state(tmp_path, ID, "verified", capture_manifest_sha256=manifest)
+    save(
+        tmp_path,
+        f"recordings/{ID}/verified.json",
+        dict(
+            source_capture_sha256=manifest,
+            actual_if_hz=1_328_046_872,
+            gain_mode="manual",
+            frames=8,
+            sample_rate_hz=60_000_000,
+            rf_bandwidth_hz=56_000_000,
+            samples_per_rx=12_000_000,
+            iq_bytes=48_000_000,
+            witness={"iq_file": "frame-0008.ci16"},
+        ),
+    )
+    motion = dict(
+        method="random-frame-xy-motion-v1",
+        status="measured",
+        measured_clocks=1,
+        supported_by_clock=[dict(clock=2, x=26, y=0)],
+    )
+    assets = []
+    for filename, data in [("clock-02-xy-motion.png", b"PNG"), ("clock-02-xy-motion.json", b"{}")]:
+        sha = save(tmp_path, f"{root}/{filename}", data)
+        assets.append(
+            dict(name=filename, kind=filename.split(".")[-1], byte_count=len(data), sha256=sha)
+        )
+    summary = dict(
+        source={"manifest_sha256": manifest},
+        status="analyzed",
+        artifacts=assets,
+        xy_motion=motion,
+        clocks=[dict(clock=2, xy_motion={"status": "analyzed"})],
+    )
+    save(tmp_path, root + "/summary.json", summary)
+    item = http.get(base).json()["items"][0]
+    assert item["xy_motion"] == motion and "clocks" not in item
+    assert http.get(f"{base}/{ID}").json()["report"]["clocks"] == summary["clocks"]
+    assert (
+        http.get(f"{base}/{ID}/artifacts/clock-02-xy-motion.png").headers["content-type"]
+        == "image/png"
+    )
+    assert http.get(f"{base}/{ID}/artifacts/clock-02-xy-motion.json").json() == {}
+    save(tmp_path, f"{root}/clock-02-xy-motion.png", b"changed")
+    assert http.get(f"{base}/{ID}/artifacts/clock-02-xy-motion.png").status_code == 503
+
+
 def test_verified_recording_moves_through_analysis_then_serves_only_attested_files(tmp_path):
     http = client(tmp_path)
     base = "/api/v1/minute-bursts/" + ID

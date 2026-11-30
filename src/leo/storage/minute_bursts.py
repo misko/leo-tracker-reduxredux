@@ -18,6 +18,7 @@ _SUMMARY_KEYS = (
     "eligible_frames",
     "confirmed_ids",
     "stable_x_bits",
+    "xy_motion",
 )
 
 

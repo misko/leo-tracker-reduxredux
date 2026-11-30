@@ -33,23 +33,38 @@ def sss_products(reader, start, cfo):
 
 
 def measure_evidence(reader, starts, cfos, shifts, *, products_at=sss_products):
-    """Return the two published phase estimators and one amplitude-weighted measurement."""
+    """Return the published X estimators for existing single-axis callers."""
+    x, _ = measure_xy_evidence(reader, starts, cfos, shifts, products_at=products_at)
+    return x
+
+
+def measure_xy_evidence(reader, starts, cfos, shifts, *, products_at=sss_products):
+    """Extract the original X estimators and the 17-carrier Y phase from the same FFTs."""
     evidence = np.empty((len(starts), len(METHODS), len(ARMS), 64))
-    sites = fields.BASE + 8 * LAYOUT + fields.AXES[0]
+    y_phase = np.full((len(starts), len(ARMS), 64), np.nan)
+    sites = fields.BASE + 8 * LAYOUT + fields.AXES[:2]
     for row, (start, cfo, displacements) in enumerate(zip(starts, cfos, shifts, strict=True)):
-        if not reader.arc.covered(fields.DATA, cfo)[sites].all():
+        x_covered, y_covered = reader.arc.covered(fields.DATA, cfo)[sites]
+        if not x_covered.all():
             raise ValueError("X is not fully inside the sampled band at this center frequency")
         values = np.empty((2, len(ARMS), 64), dtype=complex)
         for arm, offset in enumerate((0, *displacements)):
             for i, products in enumerate(products_at(reader, start + offset, cfo)):
-                x = coordinate_phasors(products, LAYOUT)[:, 0]
+                xy = coordinate_phasors(products, LAYOUT)
+                x = xy[:, 0]
                 if arm == 0:
                     values[i, :2] = x
                 else:
                     values[i, arm + 1] = x[0]
+                if i == 1:
+                    y = xy[:, 1] if arm == 0 else xy[0, 1]
+                    dest = slice(0, 2) if arm == 0 else arm + 1
+                    y_phase[row, dest] = np.where(
+                        y_covered, y.real / np.maximum(abs(y), 1e-20), np.nan
+                    )
         evidence[row, :2] = values.real / np.maximum(abs(values), 1e-20)
         evidence[row, 2] = matched(values[1])
-    return evidence
+    return evidence, y_phase
 
 
 def read_ledger(ledger, track=1):

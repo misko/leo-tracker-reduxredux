@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.rooftop_burst_replay.render import _frequency_figure, render
+from tools.rooftop_burst_replay.render import _frequency_figure, _xy_motion_figure, render
 
 
 def source():
@@ -14,6 +14,26 @@ def source():
         first_sample_sequence=10,
         end_sample_sequence=12_000_010,
     )
+
+
+def test_random_motion_figure_uses_measured_bit_order_and_labels_msb_and_offscreen_lsb():
+    bits = list(range(29, 64))
+    curve = [b / 100 for b in bits]
+    models = {m: {"score": curve} for m in ("static", "moving", "free_bit")}
+    result = dict(
+        status="analyzed",
+        bit_indices_lsb0=bits,
+        eligible_frames=35,
+        axes={axis: {"per_bit": models} for axis in ("X", "Y")},
+    )
+    fig = _xy_motion_figure(source(), 2, result)
+    for axis, panel in zip(("X", "Y"), fig.axes, strict=True):
+        assert panel.get_title(loc="left") == f"{axis}63 (MSB)"
+        assert f"{axis}0 (LSB) outside view" in panel.get_title(loc="right")
+        assert panel.xaxis_inverted()
+        moving = next(line for line in panel.lines if line.get_label() == "Constant velocity")
+        assert list(moving.get_xdata()) == bits and list(moving.get_ydata()) == curve
+    assert any("Clock 2" in text.get_text() for text in fig.texts)
 
 
 def test_no_track_produces_four_legible_artifacts(tmp_path):

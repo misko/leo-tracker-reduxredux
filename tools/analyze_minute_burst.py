@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish an independent ID and X report for one verified rooftop window."""
+"""Publish ID, X, and random-frame X/Y motion results for one verified rooftop window."""
 
 import argparse
 import hashlib
@@ -22,9 +22,16 @@ from tools.rooftop_burst_replay import (  # noqa: E402
     minute_quality,
     stable_x,
     sync,
+    xy_motion,
 )
 from tools.rooftop_burst_replay.payload import FractionalFields, fields, wide  # noqa: E402
-from tools.rooftop_burst_replay.render import render_frequency_fits, render_sync  # noqa: E402
+from tools.rooftop_burst_replay.render import (  # noqa: E402
+    render_frequency_fits,
+    render_sync,
+    render_xy_motion,
+)
+
+XY_METHOD = "random-frame-xy-motion-v1"
 
 
 def digest(path):
@@ -57,11 +64,45 @@ LABELS = {
     "stable-x.json": "Per-bit results for the target and matched control placements",
     "bits.png": "Measured ID and X signs with phase confidence",
     "consistency.png": "Agreement with bit calls learned outside each 50 ms quarter",
-    "motion.png": "Agreement with held-quarter X motion prediction",
+    "motion.png": "Earlier X motion diagnostic using held-out 50 ms quarters",
     "frames.csv": "Frame slots, gates, per-bit measurements and X amplitude ranks",
     "id.json": "Spacecraft number decisions on integer and refined starts",
     "fits.json": "X motion fits and held-quarter controls",
+    "xy-motion.png": "X and Y bit agreement on randomly held-out frames",
+    "xy-motion.json": "Random-frame X and Y motion analysis",
 }
+
+
+def publish_xy_clock(staging, source, number, data):
+    result = xy_motion.analyze(Path(source["path"]).name, number, data)
+    stem = f"clock-{number:02d}-xy-motion"
+    write(
+        staging / f"{stem}.json",
+        {
+            **result,
+            "schema": "leo.rooftop-xy-motion-clock/v1",
+            "method": XY_METHOD,
+            "manifest_sha256": source["manifest_sha256"],
+            "clock": number,
+        },
+    )
+    render_xy_motion(staging / f"{stem}.png", source, number, result)
+    compact = {k: result[k] for k in ("status", "eligible_frames", "reason") if k in result}
+    compact["axes"] = {
+        axis: {
+            key: values[key]
+            for key in (
+                "midpoint_m",
+                "velocity_mps",
+                "bands",
+                "consensus_supported_bits",
+                "consensus_changing_bits",
+                "consensus_moving_only_bits",
+            )
+        }
+        for axis, values in result["axes"].items()
+    }
+    return compact
 
 
 def analyze(burst, staging, pairs, source, receipt, gain_metrics):
@@ -81,6 +122,7 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
             ident = minute_fields.number_decision(narrow, track)
             id_reads.append(ident)
             clock = minute_fields.track_products(staging, n, track, data, ident)
+            clock["xy_motion"] = publish_xy_clock(staging, source, n, data)
             clocks.append(clock)
             observations[str(n)] = data["times"][data["eligible"]], data["evidence"]
     stable = (
@@ -104,13 +146,53 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
             "clocks": stable,
         },
     )
+    supported = [
+        dict(
+            clock=c["clock"],
+            **{
+                axis.lower(): result["bands"]["fit"]["moving"]["supported_bits"]
+                for axis, result in c["xy_motion"]["axes"].items()
+            },
+        )
+        for c in clocks
+        if c["xy_motion"]["status"] == "analyzed"
+    ]
+    xy_summary = dict(
+        method=XY_METHOD,
+        status="measured" if supported else "insufficient_data" if clocks else "no_clock",
+        measured_clocks=len(supported),
+        supported_by_clock=supported,
+    )
+    if not clocks:
+        render_xy_motion(staging / "xy-motion.png", source, None, None)
+    write(
+        staging / "xy-motion.json",
+        {
+            "schema": "leo.rooftop-xy-motion/v1",
+            "manifest_sha256": source["manifest_sha256"],
+            **xy_summary,
+            "clocks": [
+                {
+                    "clock": c["clock"],
+                    "status": c["xy_motion"]["status"],
+                    "json": f"clock-{c['clock']:02d}-xy-motion.json",
+                    "png": f"clock-{c['clock']:02d}-xy-motion.png",
+                }
+                for c in clocks
+            ],
+        },
+    )
     artifacts = []
     for path in sorted(staging.iterdir()):
         suffix = path.name.split("-", 2)[2] if path.name.startswith("clock-") else path.name
         artifacts.append(
             dict(
                 name=path.name,
-                label=LABELS[suffix],
+                label=(
+                    f"Clock {int(path.name.split('-')[1])} · {LABELS[suffix]}"
+                    if path.name.startswith("clock-") and suffix.startswith("xy-motion.")
+                    else LABELS[suffix]
+                ),
                 kind=path.suffix[1:],
                 sha256=digest(path),
                 byte_count=path.stat().st_size,
@@ -128,6 +210,7 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
         eligible_frames=sum(c["eligible_frames"] for c in clocks),
         confirmed_ids=sorted({c["confirmed_id"] for c in clocks if c["confirmed_id"] is not None}),
         stable_x_bits=sum(len(c["stable_bits"]) for c in clocks),
+        xy_motion=xy_summary,
         clocks=clocks,
         artifacts=artifacts,
     )
