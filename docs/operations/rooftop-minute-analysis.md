@@ -1,6 +1,21 @@
 # Rooftop 60 MS/s minute analysis
 
-The station's minute recorder archives three fixed-frequency channel 2 windows per cycle under `/srv/bulk/leo/rooftop-minute/recordings`. The independent `leo-rooftop-minute-publish.timer` drains sealed recordings with `tools/publish_rooftop_minutes.py`. Every new 200 ms analysis calls the same synchronization routine through `tools/analyze_minute_burst.py`.
+The station's minute recorder archives three 200 ms windows per cycle under `/srv/bulk/leo/rooftop-minute/recordings`. Each window stays on its assigned channel. Spectra use 60 MS/s complex sampling and 56 MHz RF bandwidth. The scheduler waits 60 seconds after a triplet completes. The independent `leo-rooftop-minute-publish.timer` drains sealed recordings with `tools/publish_rooftop_minutes.py`.
+
+## Balanced channel and gain comparison
+
+Each group of eight consecutive window assignments contains every combination of channels 1 through 4 and the two gain settings. A campaign seed and block number determine a fresh random order. Blocks cross triplet boundaries. The plan ID and slot ordinal persist across service restarts, and a retry uses its original assignment. A failed or skipped assignment counts toward the plan. Verified exposure can therefore differ from scheduled exposure.
+
+| Starlink channel | Nominal receiver ID-tuned IF (MHz) |
+|---|---:|
+| 1 | 1078.046875 |
+| 2 | 1328.046875 |
+| 3 | 1578.046875 |
+| 4 | 1828.046875 |
+
+The WebUI shows the planned channel and gain while capture is pending, and the verified receiver settings once the receipt is available. Manual gain is 30 dB. The other setting is slow-attack AGC.
+
+The first-day comparison uses the 24 hours starting at the first scheduled window of the plan. `tools/review_rooftop_minute_campaign.py` reads the minute API and reports scheduled, verified and analyzed exposure and ID and X-bit yields for all eight cells. Pass the plan ID, start time in Unix nanoseconds and an output Markdown path. The review leaves collection running.
 
 ## Frequency correction and frame timing
 

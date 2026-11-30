@@ -21,6 +21,7 @@ def test_blind_search_stops_at_measured_gate(seeds, peaks, phrase):
         adc_bits=12,
         samples_per_rx=3,
         sample_rate_hz=60_000_000,
+        actual_if_hz=1_578_046_872,
         manual_gain_db=30,
         per_frame_statistics=[
             dict(
@@ -44,6 +45,9 @@ def test_blind_search_stops_at_measured_gate(seeds, peaks, phrase):
     assert phrase in out["diagnosis"]
     assert out["seed_pairs"] == seeds and out["preamble_sinr_db"] is None
     stages = {s["key"]: s for s in out["stages"]}
+    capture = {row["label"]: row["value"] for row in stages["capture"]["metrics"]}
+    assert capture["Starlink channel"] == 3
+    assert capture["Measured IF"] == 1_578.046872
     assert stages["clock"]["state"] == ("stop" if seeds else "unreached")
     assert {stages[k]["state"] for k in ("frames", "id", "x")} == {"unreached"}
     assert all(m["value"] is None for m in stages["x"]["metrics"])

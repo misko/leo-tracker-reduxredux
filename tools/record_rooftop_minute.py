@@ -1,10 +1,11 @@
-"""Capture three 200 ms rooftop channel-2 windows for one scheduled cycle."""
+"""Capture three 200 ms rooftop windows from a balanced, randomized channel/gain schedule."""
 
 import argparse
 import hashlib
 import json
 import math
 import os
+import secrets
 import shutil
 import sys
 import time
@@ -14,9 +15,10 @@ from functools import partial
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(REPO), str(REPO / "reports/2026_11_29_rooftop_manual_id")]
+sys.path[:0] = [str(REPO / "src"), str(REPO), str(REPO / "reports/2026_11_29_rooftop_manual_id")]
 import manual_trial as trial  # noqa: E402
 
+from leo.contracts.starlink_frequency import channel_from_id_if, id_if_hz  # noqa: E402
 from tools.run_satellite_id_scan import RADIO_LOCK, RESERVE, lock, write_json  # noqa: E402
 
 ROOT = Path("/srv/bulk/leo/rooftop-minute")
@@ -26,6 +28,18 @@ MAX_ATTEMPTS = 5
 SCIENCE_BYTES = 48_000_000
 TOTAL_BYTES = 54_000_000
 NEXT_GAIN_MODE = {"manual": "slow_attack", "slow_attack": "manual"}
+PLAN_PAIRS = tuple((ch, mode) for ch in range(1, 5) for mode in NEXT_GAIN_MODE)
+
+
+def assignment(plan_id, ordinal):
+    """Order all eight pairs by independent hash keys for each block, stable across restarts."""
+    block, offset = divmod(ordinal, len(PLAN_PAIRS))
+
+    def key(pair):
+        ch, mode = pair
+        return hashlib.sha256(f"rooftop-v1/{plan_id}/{block}/{ch}/{mode}".encode()).digest()
+
+    return sorted(PLAN_PAIRS, key=key)[offset]
 
 
 def read_control(root):
@@ -85,7 +99,7 @@ def publish_directory(stage, target):
     sync_directory(stage.parent)
 
 
-def read_verified(stage, planned_mode):
+def read_verified(stage, planned_mode, planned_channel=None):
     receipt = json.loads((stage / "verified.json").read_bytes())
     bracket = json.loads((stage / "host-utc-bracket.json").read_bytes())
     raw_manifest = (stage / "capture.json").read_bytes()
@@ -94,9 +108,21 @@ def read_verified(stage, planned_mode):
     mode = receipt.get("gain_mode")
     if mode not in NEXT_GAIN_MODE or (planned_mode is not None and mode != planned_mode):
         raise ValueError("verified gain mode disagrees with scheduled window")
+    actual_if = receipt["actual_if_hz"]
+    channel = channel_from_id_if(actual_if)
+    requested_if = id_if_hz(channel)
+    if (
+        (planned_channel is not None and channel != planned_channel)
+        or receipt.get("requested_if_hz") != requested_if
+        or manifest["configuration"]["requested_if_hz"] != requested_if
+        or abs(actual_if - requested_if) > 4  # same RFIC tolerance as the native verifier
+    ):
+        raise ValueError("verified IF disagrees with the scheduled rooftop channel")
     gains = []
     for key in ("attestation", "post_capture_attestation"):
         attested = manifest[key]
+        if attested["actual_if_hz"] != actual_if:
+            raise ValueError("pre/post RFIC IF readback disagrees with the capture receipt")
         gain = attested["hardware_gain_db"]
         if (
             attested["gain_mode"] != mode
@@ -110,7 +136,6 @@ def read_verified(stage, planned_mode):
         schema="spf.rooftop-continuous-id-verification/v1",
         verified=True,
         serial=trial.roof.SERIAL,
-        requested_if_hz=trial.roof.MARKER_IF_HZ,
         sample_rate_hz=60_000_000,
         rf_bandwidth_hz=56_000_000,
         frames=8,
@@ -138,8 +163,8 @@ def read_verified(stage, planned_mode):
     return digest, receipt, bracket, gains
 
 
-def receipt_digest(stage, planned_mode=None):
-    return read_verified(stage, planned_mode)[0]
+def receipt_digest(stage, planned_mode=None, planned_channel=None):
+    return read_verified(stage, planned_mode, planned_channel)[0]
 
 
 class SchedulePaused(RuntimeError):
@@ -151,9 +176,9 @@ def open_backend(work, prepare):
     bench, verify, radio = trial.roof.rooftop_release()
     if (
         hashlib.sha256(Path(verify.__file__).read_bytes()).hexdigest()
-        != (trial.roof.MANUAL_EXTENDED_SHA256["verify"])
+        != trial.roof.CHANNEL_EXTENDED_SHA256["verify"]
     ):
-        raise ValueError("expected v0.65 continuous-burst verifier with manual gain readback")
+        raise ValueError("expected the channel 1–4 v0.65 continuous-burst recorder and verifier")
     ledger = work / "budget.json"
     prior = work / "prior-50-verified.json"
     bench.initialize(ledger, check_automation=False)
@@ -184,14 +209,13 @@ def open_backend(work, prepare):
                 attempt.update(ended_utc=bench.utc(), ended_monotonic_ns=time.monotonic_ns())
                 bench.save(path, doc)
 
-    capture = partial(
-        radio._capture_reference,
-        reference_lo_hz=trial.roof.MARKER_IF_HZ,
-        dwell_ms=200,
-        guard_factory=guard,
-    )
-
-    def single(stage, mode):
+    def single(stage, mode, channel):
+        capture = partial(
+            radio._capture_reference,
+            reference_lo_hz=id_if_hz(channel),
+            dwell_ms=200,
+            guard_factory=guard,
+        )
         trial.roof.record_science_burst(
             capture, stage, ledger, prior, manual_gain_db=30 if mode == "manual" else None
         )
@@ -215,7 +239,7 @@ def state_path(root, row):
     return root / "states" / (row["id"] + ".json")
 
 
-def window_rows(at_ns, first_gain_mode):
+def window_rows(at_ns, first_gain_mode=None, *, plan=None):
     cycle = slot_id(at_ns)
     # An in-flight record written by a pre-AGC worker describes three manual captures.
     modes = (
@@ -223,20 +247,35 @@ def window_rows(at_ns, first_gain_mode):
         if first_gain_mode is not None
         else ("manual", "manual", "manual")
     )
-    return [
-        dict(
-            schema_version=1,
-            id=f"{cycle}-{index:02d}",
-            cycle_id=cycle,
-            window_index=index,
-            scheduled_utc_ns=at_ns,
-            attempts=0,
-            rejected_overflows=0,
-            planned_gain_mode=mode,
-            planned_manual_gain_db=30 if mode == "manual" else None,
+    rows = []
+    for index, mode in enumerate(modes, 1):
+        channel = 2  # all workers predating the randomized plan used the channel 2 marker IF.
+        provenance = {}
+        if plan and "plan_id" in plan:
+            ordinal = plan["first_ordinal"] + index - 1
+            channel, mode = assignment(plan["plan_id"], ordinal)
+            provenance = dict(
+                plan_id=plan["plan_id"],
+                plan_ordinal=ordinal,
+                plan_start_utc_ns=plan["plan_start_utc_ns"],
+            )
+        rows.append(
+            dict(
+                schema_version=1,
+                id=f"{cycle}-{index:02d}",
+                cycle_id=cycle,
+                window_index=index,
+                scheduled_utc_ns=at_ns,
+                attempts=0,
+                rejected_overflows=0,
+                planned_channel=channel,
+                planned_if_hz=id_if_hz(channel),
+                planned_gain_mode=mode,
+                planned_manual_gain_db=30 if mode == "manual" else None,
+                **provenance,
+            )
         )
-        for index, mode in enumerate(modes, 1)
-    ]
+    return rows
 
 
 def summarize(rows):
@@ -269,6 +308,18 @@ def read_cadence(root):
     modes = [r.get("planned_gain_mode") for r in sorted(rows, key=lambda r: r["window_index"])]
     if modes[0] in NEXT_GAIN_MODE and modes[1] == NEXT_GAIN_MODE[modes[0]]:
         doc["next_first_gain_mode"] = modes[1]
+    ordered = sorted(rows, key=lambda row: row["window_index"])
+    if "plan_id" in ordered[0]:
+        seed = ordered[0]["plan_id"]
+        first = ordered[0]["plan_ordinal"]
+        if any(
+            row["plan_id"] != seed or row["plan_ordinal"] != first + i
+            for i, row in enumerate(ordered)
+        ):
+            raise ValueError("inconsistent rooftop plan in previous triplet")
+        doc.update(
+            plan_id=seed, plan_start_utc_ns=ordered[0]["plan_start_utc_ns"], next_ordinal=first + 3
+        )
     write_json(path, doc)
     return doc
 
@@ -289,8 +340,8 @@ def wait_for_cadence(root, clock, monotonic, boot, sleep):
     return enabled(root, clock())
 
 
-def evidence(stage, planned_mode, previous=None):
-    digest, receipt, bracket, gains = read_verified(stage, planned_mode)
+def evidence(stage, planned_mode, planned_channel, previous=None):
+    digest, receipt, bracket, gains = read_verified(stage, planned_mode, planned_channel)
     before, after = bracket["before_arm_utc_ns"], bracket["after_acquisition_close_utc_ns"]
     gap_bracket = None
     if previous:
@@ -305,6 +356,9 @@ def evidence(stage, planned_mode, previous=None):
     return dict(
         capture_manifest_sha256=digest,
         capture_mode="independent",
+        channel=channel_from_id_if(receipt["actual_if_hz"]),
+        requested_if_hz=receipt["requested_if_hz"],
+        actual_if_hz=receipt["actual_if_hz"],
         gain_mode=receipt["gain_mode"],
         manual_gain_db=receipt.get("manual_gain_db"),
         gain_before_db=gains[0],
@@ -346,7 +400,7 @@ def acquire(root, work, rows, backend, prepare, sleep):
                     attempts=attempt,
                 )
                 try:
-                    single(stage, row["planned_gain_mode"])
+                    single(stage, row["planned_gain_mode"], row["planned_channel"])
                 except OSError as exc:
                     if not stage.is_dir() or not trial.rejected_overflow(exc, stage):
                         raise
@@ -366,7 +420,10 @@ def acquire(root, work, rows, backend, prepare, sleep):
                 else:
                     previous = handoff.get(str(row["window_index"] - 1))
                     fields = evidence(
-                        stage, row["planned_gain_mode"], previous and previous["fields"]
+                        stage,
+                        row["planned_gain_mode"],
+                        row["planned_channel"],
+                        previous and previous["fields"],
                     )
                     handoff[str(row["window_index"])] = dict(stage=stage.name, fields=fields)
                     write_json(work / "handoff.json", handoff)
@@ -375,7 +432,7 @@ def acquire(root, work, rows, backend, prepare, sleep):
 
 def finish(root, cursor, status, detail, clock, monotonic, boot):
     first_gain_mode = cursor.get("first_gain_mode")
-    rows = window_rows(cursor["scheduled_utc_ns"], first_gain_mode)
+    rows = window_rows(cursor["scheduled_utc_ns"], first_gain_mode, plan=cursor)
     work = root / "attempts" / rows[0]["cycle_id"]
     handoff_file = work / "handoff.json"
     handoff = json.loads(handoff_file.read_bytes()) if handoff_file.exists() else {}
@@ -395,7 +452,10 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
                 previous = handoff.get(str(index - 1))
                 try:
                     fields = evidence(
-                        stage, row["planned_gain_mode"], previous and previous["fields"]
+                        stage,
+                        row["planned_gain_mode"],
+                        row["planned_channel"],
+                        previous and previous["fields"],
                     )
                 except (ValueError, KeyError, OSError):
                     pass
@@ -406,8 +466,16 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
             target = root / "recordings" / row["id"]
             fields = entry["fields"]
             stage = target if target.exists() else work / entry["stage"]
-            if receipt_digest(stage, row["planned_gain_mode"]) != fields["capture_manifest_sha256"]:
+            digest, receipt, _, _ = read_verified(
+                stage, row["planned_gain_mode"], row["planned_channel"]
+            )
+            if digest != fields["capture_manifest_sha256"]:
                 raise ValueError("published capture disagrees with prepared handoff")
+            fields.update(
+                channel=channel_from_id_if(receipt["actual_if_hz"]),
+                requested_if_hz=receipt["requested_if_hz"],
+                actual_if_hz=receipt["actual_if_hz"],
+            )
             if not target.exists():
                 publish_directory(stage, target)
             _update(path, row, "verified", "Verified science and tail witness", **fields)
@@ -419,6 +487,15 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
     previous = json.loads(path.read_bytes()) if path.exists() else {}
     if previous.get("cycle_id") != rows[0]["cycle_id"]:
         finished = clock()
+        next_plan = (
+            dict(
+                plan_id=cursor["plan_id"],
+                plan_start_utc_ns=cursor["plan_start_utc_ns"],
+                next_ordinal=cursor["first_ordinal"] + len(rows),
+            )
+            if "plan_id" in cursor
+            else {}
+        )
         write_json(
             path,
             dict(
@@ -428,10 +505,8 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
                 finished_utc_ns=finished,
                 next_eligible_utc_ns=finished + MINUTE,
                 host_boot_id=boot,
-                next_first_gain_mode=(
-                    NEXT_GAIN_MODE[first_gain_mode] if first_gain_mode else "manual"
-                ),
                 next_eligible_monotonic_ns=monotonic() + MINUTE,
+                **next_plan,
             ),
         )
     (root / ".inflight.json").unlink()
@@ -475,12 +550,19 @@ def capture_slot(
         for folder in ("states", "recordings", "attempts"):
             (root / folder).mkdir(exist_ok=True)
         previous = read_cadence(root) or {}
-        first_gain_mode = previous.get("next_first_gain_mode", "manual")
-        rows = window_rows(at_ns, first_gain_mode)
+        plan = dict(scheduled_utc_ns=at_ns)
+        if "plan_id" in previous:
+            plan.update(
+                plan_id=previous["plan_id"],
+                first_ordinal=previous["next_ordinal"],
+                plan_start_utc_ns=previous["plan_start_utc_ns"],
+            )
+        else:
+            plan.update(plan_id=secrets.token_hex(16), first_ordinal=0, plan_start_utc_ns=at_ns)
+        rows = window_rows(at_ns, plan=plan)
         if state_path(root, rows[0]).exists():
             return summarize([json.loads(state_path(root, row).read_bytes()) for row in rows])
         work = root / "attempts" / rows[0]["cycle_id"]
-        plan = {"scheduled_utc_ns": at_ns, "first_gain_mode": first_gain_mode}
         write_json(cursor, plan)
         if disk_usage(root).free < RESERVE + 6 * TOTAL_BYTES:
             return finish(

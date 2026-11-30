@@ -6,6 +6,7 @@ import re
 import time
 from pathlib import Path
 
+from leo.contracts.starlink_frequency import channel_from_id_if
 from leo.storage.errors import PathConfinementError
 from leo.storage.uri import confined_path
 
@@ -18,6 +19,15 @@ _SUMMARY_KEYS = (
     "confirmed_ids",
     "stable_x_bits",
 )
+
+
+def _verified_channel(actual_if_hz):
+    if type(actual_if_hz) is int:
+        try:
+            return channel_from_id_if(actual_if_hz)
+        except ValueError:
+            pass
+    return None
 
 
 class MinuteBurstStore:
@@ -97,6 +107,7 @@ class MinuteBurstStore:
                 if report["source"]["manifest_sha256"] != state["capture_manifest_sha256"]:
                     raise ValueError("published report and verified capture differ")
                 status = report["status"]
+        actual_if_hz = (receipt or {}).get("actual_if_hz")
         result = {
             "id": burst,
             "scheduled_utc_ns": state["scheduled_utc_ns"],
@@ -106,6 +117,12 @@ class MinuteBurstStore:
             "cycle_id": state.get("cycle_id"),
             "window_index": state.get("window_index"),
             "capture_mode": state.get("capture_mode"),
+            "plan_id": state.get("plan_id"),
+            "plan_ordinal": state.get("plan_ordinal"),
+            "planned_channel": state.get("planned_channel"),
+            "planned_if_hz": state.get("planned_if_hz"),
+            "channel": _verified_channel(actual_if_hz),
+            "actual_if_hz": actual_if_hz,
             "planned_gain_mode": state.get("planned_gain_mode"),
             "planned_manual_gain_db": state.get("planned_manual_gain_db"),
             "gain_mode": (receipt or {}).get("gain_mode"),

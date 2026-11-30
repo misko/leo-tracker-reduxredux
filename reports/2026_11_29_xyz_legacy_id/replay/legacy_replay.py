@@ -31,11 +31,11 @@ SETTINGS = ((10_000_000, 8_000_000), (15_000_000, 12_000_000))
 ID_IF = mr.ID_CENTERS[2]
 
 
-def virtual_receiver(raw, source_center, rate, width):
+def virtual_receiver(raw, source_center, rate, width, *, target_if_hz=ID_IF):
     """Baseband the physical legacy tuning. Centered FIR keeps the native time origin."""
-    if SOURCE_RATE % rate or abs(ID_IF - source_center) + width / 2 >= SOURCE_RATE / 2:
+    shift = target_if_hz - source_center
+    if SOURCE_RATE % rate or abs(shift) + width / 2 >= SOURCE_RATE / 2:
         raise ValueError("unsupported projection outside native IQ")
-    shift = ID_IF - source_center
     if rate == mr.RATE:
         base = mr.downconvert(raw, SOURCE_RATE, shift, width)
     else:

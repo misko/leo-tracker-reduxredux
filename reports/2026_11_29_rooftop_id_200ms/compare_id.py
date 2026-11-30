@@ -8,6 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
+from leo.contracts.starlink_frequency import channel_from_id_if, id_if_hz
+
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [
     str(HERE.parent / s)
@@ -19,11 +21,13 @@ sys.path[:0] = [
     )
 ]
 from id_anchor import frame_report  # noqa: E402
-from legacy_replay import ID_IF, SOURCE_RATE, mr, valid, virtual_receiver  # noqa: E402
+from legacy_replay import SOURCE_RATE, mr, valid  # noqa: E402
+from legacy_replay import virtual_receiver as project_receiver  # noqa: E402
 from replay_positive import clock_samples  # noqa: E402
 from short_clock import GOOD, GOOD_SHA, STRONG, STRONG_SHA, blind_short  # noqa: E402
 
-MARKER_IF = 1_328_046_875
+MARKER_IF = id_if_hz(2)
+ID_IF = mr.ID_CENTERS[2]
 SCIENCE_FRAMES = 8
 SOURCE_REFILL = 1_500_000
 QUARTER = mr.RATE // 20
@@ -32,6 +36,12 @@ SERIAL = "1040005e0b100007100010000bf33a5d4d"
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def virtual_receiver(raw, source_center, rate, width):
+    """Mix the measured RFIC IF to the legacy decoder's narrow ID aperture."""
+    channel = channel_from_id_if(source_center)
+    return project_receiver(raw, source_center, rate, width, target_if_hz=mr.ID_CENTERS[channel])
 
 
 def read_science(path):
@@ -55,13 +65,20 @@ def read_science(path):
     ):
         raise ValueError("required counter-verified manifest and receipt disagree")
     config = manifest["configuration"]
+    requested = receipt["requested_if_hz"]
+    actual = receipt["actual_if_hz"]
+    channel = channel_from_id_if(actual)
     if (
         receipt["frames"] != SCIENCE_FRAMES
         or len(receipt["iq_sha256"]) != SCIENCE_FRAMES
         or receipt["sample_rate_hz"] != SOURCE_RATE
         or receipt["rf_bandwidth_hz"] != 56_000_000
-        or receipt["requested_if_hz"] != MARKER_IF
-        or abs(receipt["actual_if_hz"] - MARKER_IF) > 10
+        or requested != id_if_hz(channel)
+        or config.get("requested_if_hz", requested) != requested
+        or any(
+            manifest.get(key, {}).get("actual_if_hz", actual) != actual
+            for key in ("attestation", "post_capture_attestation")
+        )
         or receipt["serial"] != SERIAL
         or config["samples_per_frame"] != SOURCE_REFILL
         or receipt["samples_per_rx"] != SCIENCE_FRAMES * SOURCE_REFILL
@@ -133,10 +150,11 @@ def full_track(track):
     return {**{k: track[k] for k in timing}, **decision(track)}
 
 
-def read_id_band(narrow, *, separate_quarters=None):
+def read_id_band(narrow, *, separate_quarters=None, channel=2):
     if narrow.shape != (4 * QUARTER, 2):
         raise ValueError("expected exactly 200 ms of legacy complex IQ")
-    full = mr.decode(narrow, mr.RATE, mr.SYNC_BW, ID_IF, 0, 0)
+    center = mr.ID_CENTERS[channel]
+    full = mr.decode(narrow, mr.RATE, mr.SYNC_BW, center, 0, 0, channel=channel)
     clocks = [clock_samples(t) for t in full["tracks"]]
     for t, grid in zip(full["tracks"], clocks, strict=True):
         if abs(grid[-1] - t["last_frame_sample"]) > 0.001:
@@ -149,7 +167,7 @@ def read_id_band(narrow, *, separate_quarters=None):
         )
         if data.shape != (QUARTER, 2):
             raise ValueError("each quarter must contain exactly 50 ms on the ID grid")
-        standard = mr.decode(data, mr.RATE, mr.SYNC_BW, ID_IF, 0, start)
+        standard = mr.decode(data, mr.RATE, mr.SYNC_BW, center, 0, start, channel=channel)
         short = blind_short(data, with_evidence=True)
         short_tracks = []
         for t in short["tracks"]:
@@ -194,7 +212,7 @@ def read_id_band(narrow, *, separate_quarters=None):
             )
         )
     return dict(
-        id_band_center_hz=ID_IF,
+        id_band_center_hz=center,
         processing_rate_hz=mr.RATE,
         processing_width_hz=mr.SYNC_BW,
         full=dict(
@@ -212,7 +230,9 @@ def run(source):
     native = pairs[:, 0].astype("float32") + 1j * pairs[:, 1].astype("float32")
     narrow = virtual_receiver(native, meta["center_hz"], mr.RATE, mr.SYNC_BW)
     return dict(
-        schema="leo.research.continuous-id-comparison/v1", source=meta, **read_id_band(narrow)
+        schema="leo.research.continuous-id-comparison/v1",
+        source=meta,
+        **read_id_band(narrow, channel=channel_from_id_if(meta["center_hz"])),
     )
 
 

@@ -132,7 +132,9 @@ def test_verified_recording_moves_through_analysis_then_serves_only_attested_fil
         ),
     )
     publish_state(tmp_path, ID, "verified", capture_manifest_sha256=cap, window_index=1)
-    assert http.get(base).json()["status"] == "pending_analysis"
+    historical = http.get(base).json()
+    assert historical["status"] == "pending_analysis"
+    assert historical["channel"] == 2 and historical["planned_channel"] is None
     save(tmp_path, f"work/{ID}.json", {"status": "analysis_failed", "error": "incomplete buffer"})
     assert http.get(base).json()["message"] == "incomplete buffer"
     data = b"\x89PNG\r\n\x1a\n"
@@ -172,6 +174,47 @@ def test_verified_recording_moves_through_analysis_then_serves_only_attested_fil
         tmp_path, f"{reports}/summary.json", {**report, "source": {"manifest_sha256": "different"}}
     )
     assert http.get(base).status_code == 503
+
+
+def test_channel_history_identifies_measured_tuning_independently_of_plan(tmp_path):
+    http = client(tmp_path)
+    root = "/api/v1/minute-bursts"
+    targets = [
+        (1, 1_078_046_875),
+        (2, 1_328_046_875),
+        (3, 1_578_046_875),
+        (4, 1_828_046_875),
+        (None, 1_090_000_000),
+        (None, None),
+    ]
+    windows = []
+    for index, (_, target) in enumerate(targets):
+        key = f"20261129T180{index}00Z-01"
+        windows.append(key)
+        publish_state(
+            tmp_path,
+            key,
+            "verified",
+            capture_manifest_sha256=key,
+            plan_id="example",
+            plan_ordinal=index,
+            planned_channel=4,
+            planned_if_hz=1_828_046_875,
+        )
+        receipt = {"source_capture_sha256": key, "gain_mode": "manual"}
+        if target is not None:
+            receipt["actual_if_hz"] = target - 3
+        save(tmp_path, f"recordings/{key}/verified.json", receipt)
+    publish_state(tmp_path, ID, "skipped", planned_channel=3, planned_if_hz=1_578_046_875)
+    rows = {r["id"]: r for r in http.get(root).json()["items"]}
+    for index, (key, (channel, target)) in enumerate(zip(windows, targets, strict=True)):
+        assert rows[key]["channel"] == channel
+        assert rows[key]["actual_if_hz"] == (target - 3 if target else None)
+        assert rows[key]["planned_channel"] == 4
+        assert (rows[key]["plan_id"], rows[key]["plan_ordinal"]) == ("example", index)
+    assert rows[ID]["channel"] is None and rows[ID]["actual_if_hz"] is None
+    assert (rows[ID]["planned_channel"], rows[ID]["planned_if_hz"]) == (3, 1_578_046_875)
+    assert rows[ID]["plan_id"] is None and rows[ID]["plan_ordinal"] is None
 
 
 def test_quality_history_and_bound_supplement(tmp_path):

@@ -8,6 +8,8 @@ from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
 
+from leo.contracts.starlink_frequency import channel_from_id_if
+
 BLUE = "#315b85"
 TEAL = "#007d73"
 ORANGE = "#bf581a"
@@ -111,9 +113,20 @@ def _empty(title, message):
     return fig
 
 
-def _frequency_figure(source, sync):
+def _recording_label(source):
     name = Path(source["path"]).name
-    title = f"{name}   ·   Linear frequency correction"
+    center = source.get("center_hz")
+    if center is None:
+        return name
+    try:
+        channel = channel_from_id_if(center)
+    except ValueError:
+        return name
+    return f"{name}   ·   Ch {channel} ({center / 1e6:.3f} MHz IF)"
+
+
+def _frequency_figure(source, sync):
+    title = f"{_recording_label(source)}   ·   Linear frequency correction"
     tracks = sync["tracks"]
     if not tracks:
         return _empty(title, "No periodic frame clock passed acquisition in this recording.")
@@ -484,7 +497,7 @@ def render_sync(path, source, sync):
     )
     random_holdout = sync.get("holdout", {}).get("method") == "random-frame-linear-v1"
     _sync_figure(
-        Path(source["path"]).name, tracks, rows, duration, random_holdout=random_holdout
+        _recording_label(source), tracks, rows, duration, random_holdout=random_holdout
     ).savefig(path, dpi=145)
 
 
@@ -501,7 +514,7 @@ def render(output: Path, source: dict, sync: dict, payload: list) -> None:
         )
         writer.writeheader()
         writer.writerows(rows)
-    name = Path(source["path"]).name
+    name = _recording_label(source)
     render_sync(output / "synchronization.png", source, sync)
     if sync.get("holdout", {}).get("method") == "random-frame-linear-v1":
         render_frequency_fits(output / "random-linear-fits.png", source, sync)

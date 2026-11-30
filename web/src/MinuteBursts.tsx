@@ -7,6 +7,7 @@ type Row = {
   id: string; scheduled_utc_ns: number; status: string; attempts: number; message?: string | null;
   clock_count?: number; accepted_frames?: number; eligible_frames?: number; confirmed_ids?: number[]; stable_x_bits?: number;
   cycle_id?: string | null; window_index?: number | null; capture_mode?: string | null;
+  channel?: number | null; planned_channel?: number | null;
   gain_mode?: string | null; manual_gain_db?: number | null;
   planned_gain_mode?: string | null; planned_manual_gain_db?: number | null;
   previous_gap_samples?: number | null; previous_gap_host_bracket_ns?: [number,number] | null;
@@ -103,14 +104,14 @@ export function MinuteBursts() {
     setChosen(value); setPlot("");
   }
   return <main className="minute-bursts">
-    <header><div><h1>Minute bursts</h1><p>Rooftop channel 2 · 60 MS/s · 3 × 200 ms per cycle · 60 s between cycles</p></div>
+    <header><div><h1>Minute bursts</h1><p>Rooftop · 60 MS/s · 3 × 200 ms per cycle · 60 s between cycles</p></div>
       {schedule && <p className="minute-schedule" role="status">{schedule.active
         ? (schedule.expires_utc_ns ? `Running until ${date(schedule.expires_utc_ns)} ${time(schedule.expires_utc_ns)} ${localZone}` : "Running until paused")
         : schedule.enabled ? "Schedule expired" : "Schedule paused"}</p>}</header>
     {listError && <p role="alert">{listError}</p>}
     <div className="minute-layout"><section className="minute-history"><h2>Capture history</h2>
       {page ? <>{page.items.length ? <><p className="minute-zone">{localZone}</p><div className="minute-table-scroll"><table>
-        <thead><tr><th scope="col">Cycle / burst</th><th scope="col">Gain</th><th scope="col" title="Received ADC power in dB relative to full scale">Power<small>dBFS</small></th>
+        <thead><tr><th scope="col">Cycle / burst</th><th scope="col">Channel</th><th scope="col">Gain</th><th scope="col" title="Received ADC power in dB relative to full scale">Power<small>dBFS</small></th>
           <th scope="col" title="Estimated signal-to-interference-plus-noise ratio from held-out preambles and displaced controls. The residual also includes waveform mismatch.">Preamble<small>est. SINR, dB</small></th>
           <th scope="col" title="Candidate starts passing the preamble pair test">Seed<small>pairs</small></th><th scope="col">Frames</th>
           <th scope="col" title="Stable X bit calls">X bits</th><th scope="col" title="Confirmed spacecraft number">ID</th></tr></thead>
@@ -119,6 +120,8 @@ export function MinuteBursts() {
             title={`${date(row.scheduled_utc_ns)} · ${row.id}`}>
             {time(row.scheduled_utc_ns)}{row.window_index ? ` · ${row.window_index}/3` : ""}</button>
             <small data-status={row.status} title={row.quality?.diagnosis}>{historyResult(row)}</small></th>
+          <td>{row.channel ?? row.planned_channel ?? "—"}
+            {row.channel == null && row.planned_channel != null && <small>Planned</small>}</td>
           <td>{gainLabel(row.gain_mode, row.manual_gain_db) ?? gainLabel(row.planned_gain_mode, row.planned_manual_gain_db) ?? "—"}
             {!row.gain_mode && row.planned_gain_mode && <small>Planned</small>}</td>
           <td>{decibels(row.quality?.rf_dbfs)}</td><td>{decibels(row.quality?.preamble_sinr_db)}</td><td>{row.quality?.seed_pairs ?? "—"}</td>
@@ -135,6 +138,9 @@ export function MinuteBursts() {
       {detailError && <p role="alert">{detailError}</p>}
       {detail ? <><h2>{date(detail.scheduled_utc_ns)} · {time(detail.scheduled_utc_ns)}</h2>
         <p className="minute-zone">{localZone} · <code>{detail.id}</code></p>
+        {detail.channel != null ? <p>Verified channel {detail.channel}
+          {detail.planned_channel != null && detail.planned_channel !== detail.channel && ` · planned channel ${detail.planned_channel}`}</p>
+          : detail.planned_channel != null && <p>Planned channel {detail.planned_channel}</p>}
         {(actualGain || plannedGain) && <p>{actualGain ? `Verified gain · ${actualGain}` : `Planned gain · ${plannedGain}`}
           {actualGain && plannedGain && actualGain !== plannedGain && ` · planned ${plannedGain}`}
           {detail.gain_mode === "slow_attack" && detail.capture_state?.gain_before_db != null

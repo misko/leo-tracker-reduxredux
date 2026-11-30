@@ -22,11 +22,18 @@ b76f5750b9312c0fbd40759c6bf711362717193bb7e18b0243d5862d5481e2a1  verify.py
 943995d22acef36a57362e0f8871ef0578d11f80ebf45114c86246d76c5a4be5  iio.py
 a82f5dabeca7f5726f71afb554802b26c72fe6def7c0bc8a7dadd6aa233c2c30  libiio.so.0
 HASHES
+    patch --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$repo/deploy/station/rooftop-id-channels.patch"
+    sha256sum --check --status <<'HASHES'
+ea10a5fd2c224496eb2ad00e09879920bf85b99615f4a7d8b176835e1869e9e7  capture.py
+9e5114c12859834555da432aecb2afe9852144fd9fd81d7d52e5c54dafc712b2  verify.py
+HASHES
 )
-".venv/bin/python" -B tools/analyze_minute_burst.py --runtime-files > "$dest/runtime-files.txt"
+PYTHONPATH="$repo/src:$repo" "${ROOFTOP_STAGE_PYTHON:-.venv/bin/python}" \
+    -B tools/analyze_minute_burst.py --runtime-files > "$dest/runtime-files.txt"
 printf '%s\n' reports/2026_11_29_rooftop_manual_id/manual_trial.py \
     reports/2026_11_29_v065_rooftop/rooftop_capture.py \
     tools/{record_rooftop_minute,run_satellite_id_scan,publish_rooftop_minutes,backfill_rooftop_quality}.py \
+    tools/review_rooftop_minute_campaign.py \
     deploy/systemd/leo-rooftop-minute-{capture,publish}.{service,timer} >> "$dest/runtime-files.txt"
 rsync -r --files-from="$dest/runtime-files.txt" ./ "$dest/"
 (cd "$dest" && xargs -d '\n' sha256sum < runtime-files.txt > SHA256SUMS)

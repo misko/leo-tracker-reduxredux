@@ -8,6 +8,8 @@ SUPPORTED_STARLINK_CHANNELS = tuple(range(1, 9))
 STARLINK_LNB_LO_HZ = 9_750_000_000
 STARLINK_CHANNEL_SPACING_HZ = 250_000_000
 STARLINK_CHANNEL_OCCUPIED_BANDWIDTH_HZ = 240_000_000
+ROOFTOP_MINUTE_CHANNELS = (1, 2, 3, 4)
+_ID_MARKER_OFFSET_HZ = 13 * 234_375
 _FIRST_LOWER_EDGE_RF_CENTER_HZ = 10_709_687_500
 _FIRST_UPPER_EDGE_RF_CENTER_HZ = 10_940_312_500
 
@@ -46,6 +48,28 @@ def starlink_channel_if_bounds_hz(channel: int) -> tuple[int, int]:
     midpoint = (lower_pilot + upper_pilot) // 2
     half_width = STARLINK_CHANNEL_OCCUPIED_BANDWIDTH_HZ // 2
     return midpoint - half_width, midpoint + half_width
+
+
+def channel_center_if_hz(channel: int) -> int:
+    """Physical OFDM center on the 9.75 GHz rooftop IF, channels 1 through 4."""
+    if channel not in ROOFTOP_MINUTE_CHANNELS:
+        raise ValueError("unsupported rooftop minute channel")
+    low, high = starlink_channel_if_bounds_hz(channel)
+    return (low + high) // 2
+
+
+def id_if_hz(channel: int) -> int:
+    """Requested ID/marker tuning of the 60 MS/s recorder."""
+    return channel_center_if_hz(channel) + _ID_MARKER_OFFSET_HZ
+
+
+def channel_from_id_if(actual_if_hz: int) -> int:
+    """Resolve a rooftop marker tuning, allowing the verified 10 Hz RFIC tolerance."""
+    if isinstance(actual_if_hz, int) and not isinstance(actual_if_hz, bool):
+        for channel in ROOFTOP_MINUTE_CHANNELS:
+            if abs(actual_if_hz - id_if_hz(channel)) <= 10:
+                return channel
+    raise ValueError(f"unsupported rooftop ID marker IF: {actual_if_hz!r}")
 
 
 def starlink_maximum_coverage_if_center_frequency_hz(

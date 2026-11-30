@@ -1,6 +1,6 @@
 # Replay a rooftop ID burst
 
-Run the command from the repository root with its Python environment. It reads a sealed rooftop `.20` recording at channel 2's ID tuning (1328.046875 MHz nominal IF), 60 MS/s complex, 56 MHz configured bandwidth, and 200 ms duration. Both manual gain and AGC recordings use this input format.
+Run the command from the repository root with its Python environment. It reads a sealed rooftop `.20` recording at 60 MS/s complex, 56 MHz configured bandwidth, and 200 ms duration. The decoder uses the receiver's verified ID tuning for channels 1–4. The historical channel 2 tuning is 1328.046875 MHz nominal IF. Both manual gain and AGC recordings use this input format.
 
 ```bash
 .venv/bin/python tools/replay_rooftop_burst.py \
@@ -84,7 +84,7 @@ their published artifacts, run `tools/backfill_rooftop_quality.py` as the statio
 Pass `--replay-acquisition` and one or more burst IDs to recover the original blind search's
 intermediate scores. The replay verifies the IQ, the input report and the original detection counts.
 
-`leo-rooftop-minute-capture.timer` runs three separate 200 ms acquisitions on rooftop .20, followed by a 60 s wait after the cycle completes. Each acquisition uses channel 2 at 1328.046875 MHz IF, 60 MS/s and a 56 MHz RF filter. The schedule alternates 30 dB manual gain and slow-attack AGC. The starting mode alternates across triplets, giving each mode three scheduled windows per two cycles. An overrun retry keeps the original window's mode. Both modes use the same decoder. Under AGC, the RFIC gain readbacks before acquisition and after download are snapshots. The radio can change gain within the window. The station lock is shared with fast scans. The pressure reserve is 30 GB on the mounted bulk volume.
+`leo-rooftop-minute-capture.timer` runs three separate 200 ms acquisitions on rooftop .20, followed by a 60 s wait after the cycle completes. The scheduler randomizes channel and gain in balanced blocks of eight windows. An overrun retry keeps its original assignment. Both gain modes use the same decoder. Under AGC the radio can change gain within the window. The station lock is shared with fast scans. The pressure reserve is 30 GB on the mounted bulk volume. [Tuning frequencies and first-day evaluation](rooftop-minute-analysis.md)
 
 Each verified directory under `/srv/bulk/leo/rooftop-minute/recordings` contains 48 MB of science IQ and a 6 MB endpoint witness. The hardware counters verify continuity through the end of each individual window. A DDR overrun rejects the acquisition. The scheduler records the rejection and can try a fresh acquisition up to five total attempts per window. The binding's `drop_backlog_on_overrun` option applies to its direct asynchronous streaming mode. The sealed DDR recorder handles overruns at the acquisition boundary.
 

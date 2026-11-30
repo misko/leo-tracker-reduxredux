@@ -27,16 +27,21 @@ it("opens the published random-frame frequency PNG and keeps the synchronization
 });
 
 it("labels verified manual and slow AGC receipts, planned attempts and endpoint readbacks",async()=>{
-  const slow={...row,gain_mode:"slow_attack",planned_gain_mode:"slow_attack"};
-  const manual={...row,id:older,gain_mode:"manual",manual_gain_db:30};
-  const pending={...row,id:id.slice(0,-1)+"3",status:"capturing",planned_gain_mode:"slow_attack"};
+  const slow={...row,channel:3,planned_channel:2,gain_mode:"slow_attack",planned_gain_mode:"slow_attack"};
+  const manual={...row,id:older,channel:2,gain_mode:"manual",manual_gain_db:30};
+  const pending={...row,id:id.slice(0,-1)+"3",status:"capturing",planned_channel:4,planned_gain_mode:"slow_attack"};
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
     ? {items:[slow,manual,pending],schedule:null}
     : {...slow,recording:{...recording,gain_mode:"slow_attack"},report,
       capture_state:{gain_before_db:28,gain_after_db:39}}})));
   render(<MinuteBursts/>);
   expect(await screen.findByText("Verified gain · Slow AGC · RFIC readback 28 dB before capture, 39 dB after capture")).toBeInTheDocument();
+  expect(screen.getByText("Verified channel 3 · planned channel 2")).toBeInTheDocument();
   const table=within(screen.getByRole("table"));
+  expect(table.getByRole("columnheader",{name:"Channel"})).toBeInTheDocument();
+  expect(table.getByRole("cell",{name:"2"})).toBeInTheDocument();
+  expect(table.getByRole("cell",{name:"3"})).toBeInTheDocument();
+  expect(table.getByRole("cell",{name:"4 Planned"})).toBeInTheDocument();
   expect(table.getByRole("cell",{name:"Manual 30 dB"})).toBeInTheDocument();
   expect(table.getByRole("cell",{name:"Slow AGC"})).toBeInTheDocument();
   expect(table.getByRole("cell",{name:"Slow AGC Planned"})).toBeInTheDocument();
@@ -97,7 +102,7 @@ it("separates measured RF power, isolated preamble pairs and untested payload fo
   expect(within(table).getByText("Pairs · no clock")).toBeInTheDocument();
   expect(within(table).getByRole("cell",{name:"-33.5"})).toBeInTheDocument();
   expect(within(table).getByRole("cell",{name:"2"})).toBeInTheDocument();
-  expect(within(table).getAllByRole("cell",{name:"—"})).toHaveLength(4);
+  expect(within(table).getAllByRole("cell",{name:"—"})).toHaveLength(5);
   expect(screen.getByText("Qualified preamble SINR").nextElementSibling).toHaveTextContent("Unavailable");
   expect(within(screen.getByRole("list",{name:"Independent payload checks"})).getAllByText("Not reached")).toHaveLength(2);
   expect(screen.queryByText("The detailed quality measurements for this window are unavailable.")).not.toBeInTheDocument();

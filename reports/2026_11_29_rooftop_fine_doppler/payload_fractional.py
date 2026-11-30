@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 from fine_sync_fractional import HALF_WIDTH, UPSAMPLE, interpolate
-from payload_replay import fields, xyz
+from payload_replay import fields, wide, xyz
 
 
 class IQWindows:
@@ -29,13 +29,7 @@ class IQWindows:
 class FractionalFields:
     def __init__(self, raw, pairs, source, directory):
         self.samples = IQWindows(raw)
-        self.arc = fields.aperture(
-            fields.SOURCE_RATE,
-            source["center_hz"],
-            1_325_000_000,
-            56_000_000,
-            *fields.MEASURED_EDGES,
-        )
+        self.arc = wide.marker_aperture(source["center_hz"], *fields.MEASURED_EDGES)
         receipt = json.loads((directory / "verified.json").read_bytes())
         stats = receipt["per_frame_statistics"][0]
         self.rails = np.flatnonzero(

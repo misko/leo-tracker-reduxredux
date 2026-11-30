@@ -1,7 +1,8 @@
 import errno
 import hashlib
 import json
-from contextlib import contextmanager
+from collections import Counter
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -9,12 +10,20 @@ import pytest
 from tools import record_rooftop_minute as runner
 
 
-def verified(stage, number, mode="manual"):
+def verified(stage, number, mode="manual", channel=2):
     stage.mkdir()
+    nominal = runner.id_if_hz(channel)
+    actual = nominal - 3
     manifest_data = {
         "window": number,
-        "attestation": {"gain_mode": mode, "hardware_gain_db": 30 if mode == "manual" else 42},
+        "configuration": {"requested_if_hz": nominal},
+        "attestation": {
+            "actual_if_hz": actual,
+            "gain_mode": mode,
+            "hardware_gain_db": 30 if mode == "manual" else 42,
+        },
         "post_capture_attestation": {
+            "actual_if_hz": actual,
             "gain_mode": mode,
             "hardware_gain_db": 30 if mode == "manual" else 37,
         },
@@ -25,7 +34,8 @@ def verified(stage, number, mode="manual"):
         schema="spf.rooftop-continuous-id-verification/v1",
         verified=True,
         serial=runner.trial.roof.SERIAL,
-        requested_if_hz=runner.trial.roof.MARKER_IF_HZ,
+        requested_if_hz=nominal,
+        actual_if_hz=actual,
         sample_rate_hz=60_000_000,
         rf_bandwidth_hz=56_000_000,
         gain_mode=mode,
@@ -102,10 +112,10 @@ def scheduled(tmp_path):
 
         @contextmanager
         def backend(work, prepare):
-            def single(stage, mode):
+            def single(stage, mode, channel):
                 prepare()
                 calls.append(stage.name)
-                handler(stage, len(calls), mode)
+                handler(stage, len(calls), mode, channel)
 
             yield single
 
@@ -144,28 +154,32 @@ def test_three_verified_windows_have_gaps(tmp_path, scheduled):
     assert len(calls) == 3 and sleeps == []
 
 
-def test_gain_alternation_persists_across_cycles_and_overflows(tmp_path, scheduled):
+def test_balanced_plan_persists_across_cycles_and_overflows(tmp_path, scheduled, monkeypatch):
     run, _, _ = scheduled
-    modes = []
+    calls = []
+    monkeypatch.setattr(runner.secrets, "token_hex", lambda _: "test-seed")
 
-    def once_overflow(stage, number, mode):
-        modes.append(mode)
+    def once_overflow(stage, number, mode, channel):
+        calls.append((channel, mode))
         if number == 2:
             overflow(stage)
-        verified(stage, number, mode)
+        verified(stage, number, mode, channel)
 
-    first = run(once_overflow)["windows"]
-    second = run(once_overflow, advance_s=65, boot="reboot")["windows"]
-    assert modes == [
-        "manual",
-        "slow_attack",
-        "slow_attack",
-        "manual",
-        "slow_attack",
-        "manual",
-        "slow_attack",
-    ]
-    for row, mode in zip(first + second, ["manual", "slow_attack"] * 3, strict=True):
+    rows = run(once_overflow)["windows"]
+    for _ in range(7):
+        rows += run(once_overflow, advance_s=65, boot="reboot")["windows"]
+    pairs = [(r["channel"], r["gain_mode"]) for r in rows]
+    assert len(rows) == 24 and calls == [pairs[0], pairs[1], *pairs[1:]]
+    for start in (0, 8, 16):
+        assert Counter(pairs[start : start + 8]) == Counter(runner.PLAN_PAIRS)
+    assert pairs[:8] != pairs[8:16]
+    for i, row in enumerate(rows):
+        channel, mode = runner.assignment("test-seed", i)
+        assert row["plan_id"] == "test-seed" and row["plan_ordinal"] == i
+        assert row["plan_start_utc_ns"] == rows[0]["scheduled_utc_ns"]
+        assert row["channel"] == row["planned_channel"] == channel
+        assert row["requested_if_hz"] == row["planned_if_hz"] == runner.id_if_hz(channel)
+        assert row["actual_if_hz"] == row["planned_if_hz"] - 3
         assert row["gain_mode"] == row["planned_gain_mode"] == mode
         assert (
             row["manual_gain_db"]
@@ -175,15 +189,83 @@ def test_gain_alternation_persists_across_cycles_and_overflows(tmp_path, schedul
         assert (row["gain_before_db"], row["gain_after_db"]) == (
             (30, 30) if mode == "manual" else (42, 37)
         )
-    assert json.loads((tmp_path / "cadence.json").read_bytes())["next_first_gain_mode"] == "manual"
+    assert json.loads((tmp_path / "cadence.json").read_bytes())["next_ordinal"] == 24
 
 
 def test_wrong_gain_mode_never_archives_as_planned(scheduled):
     run, _, _ = scheduled
-    result = run(lambda stage, number, mode: verified(stage, number, "manual"))
+    result = run(
+        lambda stage, number, mode, channel: verified(
+            stage, number, runner.NEXT_GAIN_MODE[mode] if number == 2 else mode, channel
+        )
+    )
     assert [w["status"] for w in result["windows"]] == ["verified", "failed", "failed"]
     assert "gain mode disagrees" in result["windows"][1]["detail"]
     assert "gain_mode" not in result["windows"][1]
+
+
+def test_actual_channel_must_match_plan(scheduled):
+    run, _, _ = scheduled
+    result = run(lambda stage, number, mode, ch: verified(stage, number, mode, ch % 4 + 1))
+    assert [r["status"] for r in result["windows"]] == ["failed"] * 3
+    assert "verified IF disagrees" in result["windows"][0]["detail"]
+    assert all("actual_if_hz" not in r for r in result["windows"])
+
+
+def test_pre_and_post_lo_readbacks_must_match_receipt(tmp_path):
+    stage = tmp_path / "stage"
+    verified(stage, 0, "slow_attack", 4)
+    path = stage / "verified.json"
+    receipt = json.loads(path.read_text())
+    receipt["actual_if_hz"] += 1
+    path.write_text(json.dumps(receipt))
+    with pytest.raises(ValueError, match="readback"):
+        runner.receipt_digest(stage)
+
+
+def test_backend_requests_per_window_lo_and_gain(tmp_path, monkeypatch):
+    verifier_path = tmp_path / "mock_verifier.py"
+    verifier_path.write_bytes(b"mock verifier")
+    monkeypatch.setitem(
+        runner.trial.roof.CHANNEL_EXTENDED_SHA256,
+        "verify",
+        hashlib.sha256(verifier_path.read_bytes()).hexdigest(),
+    )
+    verifier = SimpleNamespace(__file__=verifier_path, verify_capture=lambda _: {})
+    bench = SimpleNamespace(
+        initialize=lambda path, **_: path.write_text("{}"),
+        ledger_lock=lambda _: nullcontext(),
+        save=runner.write_json,
+        utc=lambda: "now",
+    )
+    calls = []
+
+    def record(path, **options):
+        path.mkdir()
+        calls.append(options)
+        return {"source_capture_sha256": "mock"}
+
+    radio = SimpleNamespace(_capture_reference=record)
+    monkeypatch.setattr(runner.trial.roof, "rooftop_release", lambda: (bench, verifier, radio))
+    with runner.open_backend(tmp_path, lambda: None) as single:
+        for ch, mode in runner.PLAN_PAIRS:
+            single(tmp_path / f"{ch}-{mode}", mode, ch)
+    assert len(calls) == 8
+    for call, (ch, mode) in zip(calls, runner.PLAN_PAIRS, strict=True):
+        assert call["reference_lo_hz"] == runner.id_if_hz(ch)
+        assert call["dwell_ms"] == 200 and call["rate"] == 60_000_000
+        assert call["bandwidth"] == 56_000_000 and call["gain_mode"] == mode
+        assert call.get("gain_db") == (30 if mode == "manual" else None)
+
+
+def test_skipped_cycle_consumes_its_three_assignments(scheduled):
+    run, _, _ = scheduled
+    skipped = run(free=runner.RESERVE)["windows"]
+    completed = run()["windows"]
+    assert [r["plan_ordinal"] for r in skipped + completed] == list(range(6))
+    assert all(r["plan_id"] == skipped[0]["plan_id"] for r in completed)
+    assert all(r["status"] == "skipped" and "channel" not in r for r in skipped)
+    assert all(r["status"] == "verified" for r in completed)
 
 
 def test_recover_legacy_manual_handoff_and_then_start_new_gain_plan(tmp_path, scheduled):
@@ -196,14 +278,22 @@ def test_recover_legacy_manual_handoff_and_then_start_new_gain_plan(tmp_path, sc
     (tmp_path / "recordings").mkdir()
     runner.write_json(tmp_path / ".inflight.json", {"scheduled_utc_ns": previous})
     row.update(status="capturing", attempts=1)
-    for field in ("planned_gain_mode", "planned_manual_gain_db"):
+    for field in (
+        "planned_gain_mode",
+        "planned_manual_gain_db",
+        "planned_channel",
+        "planned_if_hz",
+    ):
         del row[field]
     runner.write_json(runner.state_path(tmp_path, row), row)
     verified(work / "window-02-attempt-01", 100, "manual")
     recovered = run()["windows"]
     assert recovered[1]["status"] == "verified" and recovered[1]["gain_mode"] == "manual"
     assert all(r["planned_gain_mode"] == "manual" for r in recovered)
-    assert [r["gain_mode"] for r in run()["windows"]] == ["manual", "slow_attack", "manual"]
+    assert "plan_id" not in recovered[1] and recovered[1]["channel"] == 2
+    new = run()["windows"]
+    assert [r["plan_ordinal"] for r in new] == [0, 1, 2]
+    assert all(r["status"] == "verified" for r in new)
 
 
 def test_reload_waits_only_remaining_time_despite_wall_clock_jump(tmp_path, scheduled):
@@ -225,7 +315,10 @@ def test_migration_of_existing_triplet_and_reboot_fall_back_to_utc(tmp_path, sch
     for row in first["windows"]:
         row["updated_utc_ns"] = finished
         runner.write_json(runner.state_path(tmp_path, row), row)
-    assert run(advance_s=13)["status"] == "verified"
+    second = run(advance_s=13)
+    assert second["status"] == "verified"
+    assert second["windows"][0]["plan_id"] == first["windows"][0]["plan_id"]
+    assert second["windows"][0]["plan_ordinal"] == 3
     assert sum(sleeps) == 47
     sleeps.clear()
     assert run(advance_s=9, boot="other")["status"] == "verified"
@@ -242,10 +335,10 @@ def test_pause_during_early_activation_ends_without_acquisition(tmp_path, schedu
 def test_overflow_recovers_but_unsafe_restoration_stops_remaining(tmp_path, scheduled):
     run, calls, sleeps = scheduled
 
-    def handle(stage, number, mode):
+    def handle(stage, number, mode, channel):
         if number in (1, 3):
             overflow(stage, restored=number == 1)
-        verified(stage, number, mode)
+        verified(stage, number, mode, channel)
 
     rows = run(handle)["windows"]
     assert [r["status"] for r in rows] == ["verified", "failed", "failed"]
@@ -259,10 +352,10 @@ def test_overflow_recovers_but_unsafe_restoration_stops_remaining(tmp_path, sche
 def test_rejected_overflows_bounded_and_next_window_can_succeed(scheduled):
     run, calls, sleeps = scheduled
 
-    def handle(stage, number, mode):
+    def handle(stage, number, mode, channel):
         if number <= runner.MAX_ATTEMPTS:
             overflow(stage)
-        verified(stage, number, mode)
+        verified(stage, number, mode, channel)
 
     rows = run(handle)["windows"]
     assert [r["status"] for r in rows] == ["failed", "verified", "verified"]
@@ -274,8 +367,8 @@ def test_rejected_overflows_bounded_and_next_window_can_succeed(scheduled):
 def test_pause_mid_cycle_publishes_completed_window(tmp_path, scheduled):
     run, calls, _ = scheduled
 
-    def handle(stage, number, mode):
-        verified(stage, number, mode)
+    def handle(stage, number, mode, channel):
+        verified(stage, number, mode, channel)
         runner.set_control(tmp_path, False)
 
     rows = run(handle)["windows"]

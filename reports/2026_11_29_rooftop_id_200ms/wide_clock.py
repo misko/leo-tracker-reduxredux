@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from compare_id import ID_IF, SOURCE_RATE, decision, mr, read_science, valid, virtual_receiver
+from compare_id import SOURCE_RATE, decision, mr, read_science, valid, virtual_receiver
 from legacy_replay import clocks, score
 
 HERE = Path(__file__).resolve().parent
@@ -14,10 +14,16 @@ sys.path.insert(0, str(HERE.parent / "2026_11_29_wide_xyz_decoder"))
 import recover_xyz as wide  # noqa: E402
 
 from leo.analysis.starlink.interior_waveform import TRIM  # noqa: E402
+from leo.contracts.starlink_frequency import channel_center_if_hz, channel_from_id_if  # noqa: E402
+
+
+def marker_aperture(center, low=None, high=None):
+    carrier = channel_center_if_hz(channel_from_id_if(center))
+    return wide.aperture(SOURCE_RATE, center, carrier, 56_000_000, low, high)
 
 
 def preambles(raw, center, block=3_000_000, *, diagnostics=None):
-    arc = wide.aperture(SOURCE_RATE, center, 1_325_000_000, 56_000_000, None, None)
+    arc = marker_aperture(center)
     templates = wide.sync_templates(wide.axis_model("X")[1], arc.center_bin, arc.width)
     pad = 3000
     actual, wrong = [], []
@@ -76,7 +82,7 @@ def run(path):
         )
     return dict(
         source=meta,
-        id_band_center_hz=ID_IF,
+        id_band_center_hz=mr.ID_CENTERS[channel_from_id_if(source)],
         sync_pairs=len(actual),
         wrong_spacing_pairs=len(controls),
         sync_rows=actual,

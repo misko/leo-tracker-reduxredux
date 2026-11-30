@@ -18,7 +18,7 @@ from fine_sync_fractional import (  # noqa: E402
     powers,
 )
 from fit_clock import DELAYS, RATE, SPS, TICK, inputs  # noqa: E402
-from wide_clock import clocks, preambles, wide  # noqa: E402
+from wide_clock import clocks, marker_aperture, preambles, wide  # noqa: E402
 
 
 def slot_grid(samples, period, length):
@@ -209,7 +209,7 @@ def recover(iq, source, *, diagnostics=False, chronological=False):
     """Run blind acquisition directly on native complex IQ. Source is its verified receipt."""
     seeds, wrong, groups, details = _acquire(iq, source, diagnostics)
     by_sample = {r["sample_index"]: r for r in seeds}
-    arc = wide.aperture(RATE, source["center_hz"], 1_325_000_000, 56_000_000, None, None)
+    arc = marker_aperture(source["center_hz"])
     templates = [
         t / np.linalg.norm(t)
         for t in wide.sync_templates(wide.axis_model("X")[1], arc.center_bin, arc.width)

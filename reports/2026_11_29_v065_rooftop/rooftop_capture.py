@@ -29,6 +29,11 @@ MANUAL_EXTENDED_SHA256 = {
     **EXTENDED_SHA256,
     "verify": "b76f5750b9312c0fbd40759c6bf711362717193bb7e18b0243d5862d5481e2a1",
 }
+CHANNEL_EXTENDED_SHA256 = {
+    **MANUAL_EXTENDED_SHA256,
+    "capture": "ea10a5fd2c224496eb2ad00e09879920bf85b99615f4a7d8b176835e1869e9e7",
+    "verify": "9e5114c12859834555da432aecb2afe9852144fd9fd81d7d52e5c54dafc712b2",
+}
 
 
 def rooftop_release():
@@ -39,7 +44,12 @@ def rooftop_release():
         name: hashlib.sha256((scripts / f"{name}.py").read_bytes()).hexdigest()
         for name in RELEASE_SHA256
     }
-    if observed not in (RELEASE_SHA256, EXTENDED_SHA256, MANUAL_EXTENDED_SHA256):
+    if observed not in (
+        RELEASE_SHA256,
+        EXTENDED_SHA256,
+        MANUAL_EXTENDED_SHA256,
+        CHANNEL_EXTENDED_SHA256,
+    ):
         raise ValueError("Unexpected v0.65 host recorder/verifier source pair")
     sys.path.insert(0, str(scripts))
     bench, verify, capture = [importlib.import_module(name) for name in RELEASE_SHA256]
@@ -80,7 +90,7 @@ def observe(
         dwell_ms == 200
         and manual_gains_db
         and hashlib.sha256(Path(verify.__file__).read_bytes()).hexdigest()
-        != MANUAL_EXTENDED_SHA256["verify"]
+        not in (MANUAL_EXTENDED_SHA256["verify"], CHANNEL_EXTENDED_SHA256["verify"])
     ):
         raise ValueError("continuous manual gain requires the verifier with RFIC gain readback")
     record = (

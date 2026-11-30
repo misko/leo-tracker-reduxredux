@@ -1,4 +1,4 @@
-"""Decode scheduled channel-2 windows using the same field assignments and controls as replay."""
+"""Decode each window with the channel-relative field assignments and controls used in replay."""
 
 import csv
 import json

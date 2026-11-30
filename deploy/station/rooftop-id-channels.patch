@@ -1,0 +1,48 @@
+--- a/capture.py
++++ b/capture.py
+@@ -20,0 +21 @@
++    check_reference_lo,
+@@ -248,5 +249 @@
+-        if (
+-            type(_reference_if_hz) is not int
+-            or abs(_reference_if_hz - IF_HZ) > 30_000_000
+-        ):
+-            raise ValueError("reference LO must be within 30 MHz of the fixed IF")
++        check_reference_lo(_reference_if_hz, dwell_ms == 200)
+@@ -486,2 +483 @@
+-    if type(reference_lo_hz) is not int or abs(reference_lo_hz - IF_HZ) > 30_000_000:
+-        raise ValueError("reference LO must be within 30 MHz of the fixed IF")
++    check_reference_lo(reference_lo_hz, kwargs.get("dwell_ms", 50) == 200)
+@@ -513,2 +509,2 @@
+-    if config.get("witness_frames") and kwargs.get("_reference_if_hz") != ROOFTOP_MARKER_IF_HZ:
+-        raise ValueError("200 ms mode requires the channel 2 rooftop marker IF")
++    if config.get("witness_frames"):
++        check_reference_lo(kwargs.get("_reference_if_hz"), True)
+--- a/verify.py
++++ b/verify.py
+@@ -18,0 +19 @@
++ID_CHANNEL_IF_HZ = (1_078_046_875, 1_328_046_875, 1_578_046_875, 1_828_046_875)
+@@ -22,0 +24,8 @@
++
++
++def check_reference_lo(frequency, continuous):
++    if continuous:
++        if type(frequency) is not int or frequency not in ID_CHANNEL_IF_HZ:
++            raise ValueError("200 ms mode requires a channel 1–4 rooftop marker IF")
++    elif type(frequency) is not int or abs(frequency - IF_HZ) > 30_000_000:
++        raise ValueError("reference LO must be within 30 MHz of the fixed IF")
+@@ -128,0 +138,2 @@
++    if reference:
++        check_reference_lo(expected_if_hz, continuous)
+@@ -159,2 +170 @@
+-        expected_if_hz != 1_328_046_875
+-        or (rate, config["rf_bandwidth_hz"]) != (60_000_000, 56_000_000)
++        (rate, config["rf_bandwidth_hz"]) != (60_000_000, 56_000_000)
+@@ -342,7 +351,0 @@
+-    if (
+-        type(expected_reference_lo_hz) is not int
+-        or abs(expected_reference_lo_hz - IF_HZ) > 30_000_000
+-    ):
+-        raise ValueError(
+-            "centered reference LO must be bound within 30 MHz of the fixed IF"
+-        )

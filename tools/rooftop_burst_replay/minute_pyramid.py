@@ -2,6 +2,7 @@
 
 from math import isfinite
 
+from leo.contracts.starlink_frequency import channel_from_id_if
 from tools.rooftop_burst_replay import minute_quality
 
 SCHEMA = "leo.rooftop-minute-quality/v1"
@@ -62,6 +63,13 @@ def verified_gain_metrics(manifest, receipt):
 
 def build(receipt, measured, clocks, id_reads, cp, gain_metrics):
     rf = minute_quality.quality(receipt, measured)
+    tuning = []
+    if "actual_if_hz" in receipt:
+        center = receipt["actual_if_hz"]
+        tuning = [
+            metric("Starlink channel", channel_from_id_if(center)),
+            metric("Measured IF", center / 1e6, "MHz"),
+        ]
     acquisition = measured.get("acquisition", {})
     target = acquisition.get("target", {})
     best = target.get("best_coarse") or {}
@@ -112,6 +120,7 @@ def build(receipt, measured, clocks, id_reads, cp, gain_metrics):
             "Sample counters and endpoint witness verified.",
             metric("Science samples", receipt["samples_per_rx"]),
             metric("Sample rate", receipt["sample_rate_hz"] / 1e6, "MS/s"),
+            *tuning,
             *gain_metrics,
         ),
         stage(
