@@ -5,10 +5,13 @@ from pathlib import Path
 
 import numpy as np
 
+from . import coordinate_stack, random_id
+
 REPORTS = Path(__file__).resolve().parents[2] / "reports"
 sys.path.insert(0, str(REPORTS / "2026_11_29_rooftop_fine_doppler"))
 from payload_fractional import HALF_WIDTH, FractionalFields  # noqa: E402
-from payload_replay import fields, native_rows, wide  # noqa: E402
+from payload_replay import fields, wide  # noqa: E402
+from payload_replay import xyz as xyz  # noqa: E402
 
 # Match the archived 24-burst search when comparing coordinate sign-test probabilities.
 CAMPAIGN_FAMILY = 24
@@ -17,22 +20,31 @@ CAMPAIGN_FAMILY = 24
 def frame_groups(slots):
     """Keep integer seeds distinct from their remeasured fractional-window counterparts."""
     groups = {label: [] for label in ("seeds", "recovered", "new", "overlap")}
+    if [r["slot"] for r in slots] != list(range(len(slots))):
+        raise ValueError("Expected a contiguous physical frame-slot grid")
     for slot in slots:
+        identity = dict(slot=slot["slot"], fold=slot["fold"])
         seed = slot["seed"]
         if seed is not None:
-            groups["seeds"].append(seed)
+            groups["seeds"].append({**seed, **identity})
         refined = slot["target"]
         if refined is not None and refined["accepted"]:
-            groups["recovered"].append(refined)
-            groups["new" if seed is None else "overlap"].append(refined)
-    return {label: native_rows(rows) for label, rows in groups.items()}
+            frame = {**refined, **identity}
+            groups["recovered"].append(frame)
+            groups["new" if seed is None else "overlap"].append(frame)
+    for rows in groups.values():
+        starts = [r["sample_index"] for r in rows]
+        if np.any(np.diff(starts) <= 0) or any(not float(8 * s).is_integer() for s in starts):
+            raise ValueError("Expected unique ordered frame starts on the eighth-sample grid")
+    return groups
 
 
-def measure(rows, narrow, reader, family_size):
+def measure(rows, narrow, reader, family_size, burst_key, clock_number):
     starts = np.array([row["sample_index"] for row in rows], dtype=float)
     cfos = np.array([row["cfo_hz"] for row in rows], dtype=float)
-    full_id = wide.evaluate(narrow, starts, cfos, 0, len(narrow))
-    full_id.pop("control_and_target_fits", None)  # full_id.decision retains the control verdicts
+    full_id = random_id.evaluate(
+        narrow, starts, cfos, [r["slot"] for r in rows], burst_key, clock_number
+    )
     nsamples = len(reader.samples)
     eligible = [
         row
@@ -62,7 +74,7 @@ def measure(rows, narrow, reader, family_size):
             for a in "XYZ"
         },
     )
-    stacked = reader.stack(rows, family_size)
+    stacked = coordinate_stack.measure(reader, rows, family_size)
     stacked["family_size"] = family_size
     stacked["strongest_by_axis"] = {
         a: max(
@@ -87,8 +99,8 @@ def analyze(directory, iq_pairs, source, tracks, *, family_size=CAMPAIGN_FAMILY)
     reader = FractionalFields(iq, iq_pairs, source, Path(directory))
     return [
         {
-            label: measure(rows, narrow, reader, family_size)
+            label: measure(rows, narrow, reader, family_size, Path(source["path"]).name, number)
             for label, rows in frame_groups(track["slots"]).items()
         }
-        for track in tracks
+        for number, track in enumerate(tracks, 1)
     ]

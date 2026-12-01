@@ -22,7 +22,11 @@ def test_three_timing_probes_recover_known_frequency_and_edge_control():
         for t in times:
             start = t + sync.TRIM + lag
             iq[start : start + length] = template * rotation
-    assert sync.fit_constant(iq, times, refs, 185_000) == cfo
+    frequencies = 185_000 + sync.linear_carrier.MID_OFFSETS
+    assert (
+        frequencies[np.argmax(sync._frequency_scores(iq, times, refs, frequencies).mean(axis=0))]
+        == cfo
+    )
     prediction = int(times[-1] * sync.UPSAMPLE + 1)
     actual = sync.measure(iq, prediction, sync.SPS, refs, cfo, 0)
     assert actual["accepted"]

@@ -46,18 +46,19 @@ class FractionalFields:
             out.extend(fields.all_layouts(values, self.arc.covered(fields.DATA, cfo)))
         return out
 
-    def stack(self, frames, family):
+    def stack_evidence(self, frames, *, num_blocks):
         plan = xyz.soft.window_plan(
             [r["sample_index"] for r in frames],
             len(self.samples),
             fields.SOURCE_RATE,
+            num_blocks=num_blocks,
             aperture=(int(fields.T.min()) - HALF_WIDTH, int(fields.T.max()) + HALF_WIDTH),
         )
         original = len(plan)
         # The existing clipping veto has a 64-sample guard, larger than the 48-tap radius.
         plan = xyz.clean_apertures(plan, self.rails)
         # Require the actual interpolator supports to stay in their blocks and disjoint.
-        edges = np.linspace(0, len(self.samples), xyz.soft.NUM_BLOCKS + 1, dtype=int)
+        edges = np.linspace(0, len(self.samples), num_blocks + 1, dtype=int)
         apertures = []
         for start, (block, shifts) in plan.items():
             for shift in (0, *shifts):
@@ -81,8 +82,13 @@ class FractionalFields:
             nominal, neighbor = xyz.visible_fields(self.arc, rec["cfo_hz"])
             arms[:4, ~nominal] = np.nan
             arms[4, ~neighbor] = np.nan
+        return used, z.real, original
+
+    def stack(self, frames, family):
+        """Reproduce the archived physical-block experiment."""
+        used, values, original = self.stack_evidence(frames, num_blocks=xyz.soft.NUM_BLOCKS)
         block_indices = [r["block"] for r in used]
-        blocks, means = xyz.soft.block_means(z.real, block_indices)
+        blocks, means = xyz.soft.block_means(values, block_indices)
         decisions, null = xyz.soft.inference(blocks, means)
         if decisions:
             xyz.campaign_test(decisions, null, family)

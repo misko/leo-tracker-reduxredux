@@ -417,7 +417,7 @@ def _payload_figure(name, payload):
         bits.set_yticks(range(3), list(AXES))
         bits.hlines([0.5, 1.5], -0.5, 63.5, colors="white", lw=1)
         bits.set_xticks([0, 8, 16, 24, 32, 40, 48, 56, 63])
-        bits.set_xlabel("Coordinate bit index (0 = least significant)")
+        bits.set_xlabel("X/Y/Z bit index   ·   0 (LSB) to 63 (MSB) for each axis")
         bits.set_title(
             "All recovered starts   ·   Coordinate bit decisions", loc="left", fontsize=10.5
         )
@@ -506,11 +506,17 @@ def _summary(source, sync, payload, rows):
         ):
             if method in fits:
                 half = fits[method]
+                groups_label = (
+                    ("in random group A", "in random group B")
+                    if recovered["full_id"].get("split")
+                    else ("early", "late")
+                )
                 lines.extend(
                     [
                         "",
                         f"{label} on all recovered starts yielded "
-                        f"{half['early_number']} early and {half['late_number']} late "
+                        f"{half['early_number']} {groups_label[0]} and "
+                        f"{half['late_number']} {groups_label[1]} "
                         "for the low 15 ID bits.",
                     ]
                 )

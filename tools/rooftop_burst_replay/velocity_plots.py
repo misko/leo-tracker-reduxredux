@@ -5,6 +5,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from tools.rooftop_burst_replay.render import BLUE, GREY, ORANGE, TEAL, _empty, _recording_label
+from tools.rooftop_burst_replay.velocity_prior import ALGORITHM_NAME
 
 
 def _bits(title, caption, result):
@@ -156,7 +157,7 @@ def _folds(title, caption, result):
 def render_velocity_prior(staging, source, number, result):
     """Publish both views for measured, insufficient-frame and no-clock reports."""
     prefix = "" if number is None else f"clock-{number:02d}-"
-    caption = _recording_label(source)
+    caption = f"{ALGORITHM_NAME}   ·   {_recording_label(source)}"
     if result is not None:
         caption += f"   ·   Clock {number}   ·   {result['clean_frames']} clean frames"
     for name, title, render in (
@@ -172,4 +173,8 @@ def render_velocity_prior(staging, source, number, result):
             fig = _empty(title, f"{caption}\n{reason}")
         else:
             fig = render(title, caption, result)
-        fig.savefig(staging / f"{prefix}{name}.png", dpi=145)
+        fig.savefig(
+            staging / f"{prefix}{name}.png",
+            dpi=145,
+            metadata={"Title": f"{ALGORITHM_NAME} · {title}"},
+        )

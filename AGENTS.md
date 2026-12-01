@@ -20,6 +20,8 @@
   time holdouts. Randomize whole independent groups (frames, blocks, dwells, or
   scans as appropriate), keeping correlated/overlapping observations together.
   Record the seed and group assignments; fit preprocessing on training data.
+  For rooftop burst analysis, draw validation frames from across each individual
+  recording window. Keep each frame's fields, weights and matched controls together.
   Do not relabel existing temporal-holdout results as randomized results.
 - Development must prioritize lean iterations over the existing on-disk radio
   corpus toward truthful QAM, known-pilot, Doppler, and Starlink candidate

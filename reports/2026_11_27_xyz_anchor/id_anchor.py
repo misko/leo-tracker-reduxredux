@@ -51,7 +51,7 @@ def narrow_coverage(cfo, bandwidth):
     )
 
 
-def frame_report(raw, times, cfo, bandwidth=rs.WIDTH):
+def frame_report(raw, times, cfo, bandwidth=rs.WIDTH, *, frame_order=None):
     if bandwidth < rs.WIDTH and not narrow_coverage(cfo, bandwidth):
         return dict(
             decision=dict(number=None, status="insufficient measured ID/control band"), fits={}
@@ -60,18 +60,31 @@ def frame_report(raw, times, cfo, bandwidth=rs.WIDTH):
     signal, wrong, quality = rs.pool.extract(raw, times, cfo, sss, bandwidth=bandwidth)
     off, _, _ = rs.pool.extract(raw, times + 3200, cfo, sss, bandwidth=bandwidth)
     null, _, _ = rs.pool.extract(raw, times, cfo, sss, phase_null=True, bandwidth=bandwidth)
+    # Keep extraction and phase-scramble controls attached to the physical frames.
+    # The pooled readers split their supplied rows at len(rows) // 2.
+    first_group_size = None
+    if frame_order is not None:
+        if not np.array_equal(np.sort(frame_order), np.arange(len(times))):
+            raise ValueError("Expected a permutation of all extracted ID frames")
+        signal, wrong, quality, off, null, cfo = (
+            values[frame_order] for values in (signal, wrong, quality, off, null, cfo)
+        )
+        first_group_size = len(times) // 2
     report = rs.scan_decode.full_fit(signal, quality, wrong, off, null)
     number = report["decision"]["number"]
     if number is not None:
         report["next_id_bit"] = {
-            name: next_id_bit(value, quality, cfo, number)
+            name: next_id_bit(value, quality, cfo, number, first_group_size=first_group_size)
             for name, value in (("first_slot", signal), ("next_slot", wrong), ("off_clock", off))
         }
     return report
 
 
-def next_id_bit(values, quality, cfo, number):
-    halves = [half[0] for half in extension.read_extra(values, cfo, quality, number)]
+def next_id_bit(values, quality, cfo, number, *, first_group_size=None):
+    estimates = extension.read_extra(
+        values, cfo, quality, number, first_group_size=first_group_size
+    )
+    halves = [half[0] for half in estimates]
     observed = set()
     if all(half is not None and half["epochs"] >= 8 for half in halves):
         observed = {half[k] for half in halves for k in ("bit", "sync_weighted_bit")}

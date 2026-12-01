@@ -139,7 +139,7 @@ def write_view(path: Path, rows, *, observation="", method="") -> None:
         "A score near 1 places the tone close to the chosen binary phase. A score near 0 "
         "places it close to the boundary between 0 and 1. The probability of a correct "
         "bit is uncalibrated. The optional percentile ranks that phase alignment against "
-        "the same bit on a different OFDM symbol in clean frames from the other quarters. "
+        "the same bit on a different OFDM symbol in clean frames from the other random folds. "
         "A dash means the measurement was unavailable.</p>",
         rank_help,
         nav,

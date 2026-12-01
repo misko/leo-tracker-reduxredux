@@ -51,6 +51,23 @@ def test_blind_search_stops_at_measured_gate(seeds, peaks, phrase):
     assert stages["clock"]["state"] == ("stop" if seeds else "unreached")
     assert {stages[k]["state"] for k in ("frames", "id", "x")} == {"unreached"}
     assert all(m["value"] is None for m in stages["x"]["metrics"])
+    prefix = next(
+        m for m in stages["rf"]["metrics"] if m["label"] == "Cyclic prefix above controls"
+    )
+    assert prefix["value"] == "4 / 4 time intervals"
+    assert "measured in that interval" in prefix["detail"]
+    assert "random splits" not in str(stages["x"]["metrics"])
+    new = minute_pyramid.build(
+        receipt, measured, [], [], cp, [], stable_x_method="random-frame-stable-x-v1"
+    )
+    stable = next(
+        m
+        for s in new["stages"]
+        if s["key"] == "x"
+        for m in s["metrics"]
+        if m["label"] == "Stable X bits per clock"
+    )
+    assert "every held-out fold" in stable["detail"]
 
 
 def test_backfill_requires_report_digest_before_reading_science(tmp_path):

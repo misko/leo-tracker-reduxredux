@@ -56,11 +56,11 @@ def bit_measurements(products, available):
     return np.where(valid & np.isfinite(x), np.clip(x.real, -1.0, 1.0), np.nan)
 
 
-def control_ranks(target, wrong_symbol, quarters, clean):
-    """Per-bit empirical percentiles against clean wrong symbols in the other three quarters."""
+def control_ranks(target, wrong_symbol, folds, clean):
+    """Per-bit empirical percentiles against clean wrong symbols on other random frames."""
     out = np.full_like(target, np.nan)
-    for q in np.unique(quarters):
-        held = quarters == q
+    for fold in np.unique(folds):
+        held = folds == fold
         for j in range(target.shape[1]):
             control = wrong_symbol[~held & clean, j]
             control = np.sort(control[np.isfinite(control)])
@@ -92,6 +92,8 @@ def extract(
     include_signed_controls=False,
     phase_estimator="single",
     rank_by_amplitude=False,
+    burst_key="in-memory",
+    clock_number=1,
 ):
     if phase_estimator not in PHASE_ESTIMATORS:
         raise ValueError(f"unknown phase estimator {phase_estimator!r}")
@@ -100,16 +102,23 @@ def extract(
     lo, hi = int(fields.T.min()) - HALF_WIDTH, int(fields.T.max()) + HALF_WIDTH
     if phase_estimator == "joint-129":
         lo, hi = channel_reference.FRACTIONAL_APERTURE
-    plan = xyz.soft.window_plan(starts, size, rate, aperture=(lo, hi))
+    plan = xyz.soft.window_plan(starts, size, rate, aperture=(lo, hi), num_blocks=1)
     clean = xyz.clean_apertures(plan, reader.rails)
     clean_target = xyz.clean_apertures({s: (0, ()) for s in starts}, reader.rails)
     rows = []
     signed = np.full((len(events), 2, 64), np.nan)
     strength_ranks = np.zeros((len(events), 64), dtype=int) if rank_by_amplitude else None
+    slots = np.array([k for k, target in events], dtype=int)
+    if np.any(slots < 0) or len(np.unique(slots)) != len(slots):
+        raise ValueError("Expected one observation per distinct physical slot")
+    from tools.rooftop_burst_replay import xy_motion
+
+    folds = xy_motion.frame_folds(burst_key, clock_number, slots, xy_motion.SEED)
     for i, (slot, target) in enumerate(events):
         s, cfo = target["sample_index"], target["cfo_hz"]
         row = dict(
             frame_slot=slot,
+            control_fold=int(folds[i]),
             time_ms=s * 1000 / rate,
             sample_index=s,
             cfo_hz=cfo,
@@ -155,10 +164,7 @@ def extract(
                 raise ValueError("per-bit signs disagree with the frozen single-frame reader")
             row["raw_x_hex"] = "0x" + word
     score, wrong = abs(signed[:, 0]), abs(signed[:, 1])
-    quarters = np.asarray(starts) * 4 // size
-    ranks = control_ranks(
-        score, wrong, quarters, np.array([s in clean for s in starts], dtype=bool)
-    )
+    ranks = control_ranks(score, wrong, folds, np.array([s in clean for s in starts], dtype=bool))
     for i, row in enumerate(rows):
         for j in reversed(range(64)):
             key = f"x{j:02}"
@@ -197,6 +203,8 @@ def run(ledger, output, track=1, *, phase_estimator="single", rank_by_amplitude=
         reader,
         events,
         source["sample_rate_hz"],
+        burst_key=directory.name,
+        clock_number=track,
         phase_estimator=phase_estimator,
         rank_by_amplitude=rank_by_amplitude,
     )
@@ -208,6 +216,7 @@ def run(ledger, output, track=1, *, phase_estimator="single", rank_by_amplitude=
     write_view(output / "x-bits.html", rows, observation=directory.name, method=method)
     summary = dict(
         method=method,
+        control_percentile_split="Random frames within this recording (CSV column control_fold).",
         track=track,
         layout_bytes=LAYOUT,
         source=source,

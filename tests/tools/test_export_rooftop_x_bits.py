@@ -40,14 +40,31 @@ def test_known_word_and_phase_on_selected_x_resources():
     assert np.isnan(bit_measurements(obs, visible)[:, 4:6]).all()
 
 
-def test_control_percentiles_exclude_same_quarter_and_unusable_epochs():
+def test_control_percentiles_exclude_same_fold_and_unusable_epochs():
     nominal = np.array([[0.5, np.nan], [0.75, 0.1], [0.25, 0.1], [0.5, 0.1]])
     control = np.array([[0.9, np.nan], [0.7, np.nan], [0.5, np.nan], [0.99, 0.3]])
-    quarters = np.array([0, 0, 1, 2])
+    folds = np.array([0, 0, 1, 2])
     clean = np.array([True, True, True, False])
-    ranks = control_ranks(nominal, control, quarters, clean)
+    ranks = control_ranks(nominal, control, folds, clean)
     np.testing.assert_allclose(ranks[:, 0], [50, 100, 0, 100 / 6])
     assert np.isnan(ranks[:, 1]).all()
+
+
+def test_export_calibrates_interleaved_physical_frames_within_each_observation():
+    # An aperture larger than the recording skips all expensive symbol extraction.
+    reader = SimpleNamespace(samples=np.zeros(10), rails=np.array([], dtype=int))
+    events = [(s, dict(sample_index=s / 8, cfo_hz=0, sync=(0.5, 0.5))) for s in range(32)]
+
+    def read(key, rows):
+        measured, _, _ = exporter.extract(reader, rows, 60_000_000, burst_key=key)
+        return {r["frame_slot"]: r["control_fold"] for r in measured}
+
+    folds = read("burst-a", events)
+    assert folds == read("burst-a", events[::-1]) and folds != read("burst-b", events)
+    assert sorted(np.bincount(list(folds.values()))) == [8] * 4
+    for f in range(4):
+        held = [slot for slot, fold in folds.items() if fold == f]
+        assert min(held) < 16 < max(held)
 
 
 def test_matched_ranks_use_amplitude_and_phase_and_exclude_unobserved_sites():

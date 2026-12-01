@@ -16,6 +16,8 @@ type ClockFit =
 
 export type VelocityClock = {clock: number; confirmed_id: number | null; velocity_prior?: ClockFit};
 export type VelocitySummary = {
+  method: string;
+  algorithm_name?: string;
   status: "measured" | "insufficient_data" | "no_clock";
   supported_by_clock: {clock: number; x: number; y: number}[];
 };
@@ -25,8 +27,10 @@ const spread = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
 const study = "/reports/rooftop-velocity-prior/";
 
 export function MinuteVelocity({summary, clocks}: {summary: VelocitySummary; clocks: VelocityClock[]}) {
-  return <section className="minute-motion" aria-label="All-64 X/Y motion">
-    <h3>All-64 X/Y motion</h3>
+  const name = summary.method === "all64-velocity-prior-v1" ? summary.algorithm_name : undefined;
+  const heading = name ? `${name} · All-64 X/Y motion` : "All-64 X/Y motion";
+  return <section className="minute-motion" aria-label={heading}>
+    <h3>{heading}</h3>
     {summary.status === "no_clock" && <p>No frame clock passed acquisition. A velocity fit requires
       synchronized frames.</p>}
     {summary.status === "measured" && <p>Each position field is tested on four held-out folds across

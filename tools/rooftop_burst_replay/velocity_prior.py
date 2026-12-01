@@ -20,6 +20,7 @@ from tools.rooftop_burst_replay import xy_motion
 HERE = Path(__file__).resolve().parent
 PRIOR_PATH = HERE / "velocity_marginals.json"
 METHOD = "all64-velocity-prior-v1"
+ALGORITHM_NAME = "FULLSAMP01"
 SCHEMA = "leo.rooftop-velocity-prior-clock/v1"
 
 BITS = np.arange(64, dtype=np.uint64)
@@ -485,6 +486,7 @@ def analyze(data, legacy_motion):
     result.update(
         schema=SCHEMA,
         method=METHOD,
+        algorithm_name=ALGORITHM_NAME,
         prior=prior_metadata(),
         bit_indices_lsb0=BITS.tolist(),
         axes={},

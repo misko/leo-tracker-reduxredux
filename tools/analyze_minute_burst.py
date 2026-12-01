@@ -20,7 +20,7 @@ from tools.rooftop_burst_replay import (  # noqa: E402
     minute_fields,
     minute_pyramid,
     minute_quality,
-    stable_x,
+    stable_x_random,
     sync,
     velocity_prior,
     xy_motion,
@@ -63,13 +63,13 @@ LABELS = {
     "overview.png": "Frame synchronization and control placements",
     "random-linear-fits.png": "Random-frame and full-window frequency fits",
     "synchronization.json": "Timing, Doppler estimates and per-frame control scores",
-    "stable-x.json": "Per-bit results for the target and matched control placements",
+    "stable-x-random.json": "Stable X signs on randomly held-out frames and matched controls",
     "bits.png": "Measured ID and X signs with phase confidence",
-    "consistency.png": "Agreement with bit calls learned outside each 50 ms quarter",
-    "motion.png": "Earlier X motion diagnostic using held-out 50 ms quarters",
+    "consistency.png": "Per-frame agreement with bit calls learned on other random folds",
+    "motion.png": "X motion predictions on randomly held-out frames",
     "frames.csv": "Frame slots, gates, per-bit measurements and X amplitude ranks",
     "id.json": "Spacecraft number decisions on integer and refined starts",
-    "fits.json": "X motion fits and held-quarter controls",
+    "fits.json": "X motion fits and random-frame control scores",
     "xy-motion.png": "X and Y bit agreement on randomly held-out frames",
     "xy-motion.json": "Random-frame X and Y motion analysis",
     "velocity-bits.png": "All 64 X and Y bits · held RF support",
@@ -117,6 +117,7 @@ def publish_velocity_clock(staging, source, number, data, legacy):
             **result,
             "schema": velocity_prior.SCHEMA,
             "method": velocity_prior.METHOD,
+            "algorithm_name": velocity_prior.ALGORITHM_NAME,
             "clock": number,
             "manifest_sha256": source["manifest_sha256"],
         },
@@ -150,6 +151,7 @@ def publish_velocity_index(staging, source, clocks):
     measured = [c for c in clocks if c["velocity_prior"]["status"] == "analyzed"]
     summary = dict(
         method=velocity_prior.METHOD,
+        algorithm_name=velocity_prior.ALGORITHM_NAME,
         status="measured" if measured else "insufficient_data" if clocks else "no_clock",
         measured_clocks=len(measured),
         supported_by_clock=[
@@ -203,38 +205,46 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
     render_sync(staging / "overview.png", source, measured)
     render_frequency_fits(staging / "random-linear-fits.png", source, measured)
     write(staging / "synchronization.json", {"source": source, "synchronization": measured})
-    observations, clocks, id_reads = {}, [], []
+    stable, clocks, id_reads = {}, [], []
+    burst_key = Path(source["path"]).name
     if tracks:
         reader = FractionalFields(iq, pairs, source, burst)
         narrow = wide.virtual_receiver(iq, source["center_hz"], wide.mr.RATE, wide.mr.SYNC_BW)
         for n, track in enumerate(tracks, start=1):
             data = minute_fields.read_track(reader, track, source["sample_rate_hz"])
-            ident = minute_fields.number_decision(narrow, track)
+            ident = minute_fields.number_decision(narrow, track, burst=burst_key, track_number=n)
             id_reads.append(ident)
-            clock = minute_fields.track_products(staging, n, track, data, ident)
-            legacy = xy_motion.analyze(Path(source["path"]).name, n, data)
+            legacy = xy_motion.analyze(burst_key, n, data)
+            clock = minute_fields.track_products(staging, n, track, data, ident, xy_motion=legacy)
             clock["xy_motion"] = publish_xy_clock(staging, source, n, legacy)
             clock["velocity_prior"] = publish_velocity_clock(staging, source, n, data, legacy)
+            stable[str(n)] = stable_x_random.infer_random(
+                burst_key,
+                n,
+                data["eligible"].nonzero()[0],
+                data["evidence"],
+                source["manifest_sha256"],
+                times=data["times"][data["eligible"]],
+                clock_count=len(tracks),
+            )
+            clock["stable_bits"] = stable_calls(stable[str(n)])
             clocks.append(clock)
-            observations[str(n)] = data["times"][data["eligible"]], data["evidence"]
-    stable = (
-        stable_x.infer_windows(
-            observations, stable_x.METHODS, dict.fromkeys(observations, source["manifest_sha256"])
-        )
-        if tracks
-        else {}
-    )
-    for clock in clocks:
-        clock["stable_bits"] = stable_calls(stable[str(clock["clock"])])
     cp = minute_quality.cp_quality(iq, sample_rate_hz=source["sample_rate_hz"])
     quality = minute_pyramid.build(
-        receipt, {**measured, "acquisition": acquisition}, clocks, id_reads, cp, gain_metrics
+        receipt,
+        {**measured, "acquisition": acquisition},
+        clocks,
+        id_reads,
+        cp,
+        gain_metrics,
+        stable_x_method=stable_x_random.METHOD,
     )
     write(staging / "quality.json", quality)
     write(
-        staging / "stable-x.json",
+        staging / "stable-x-random.json",
         {
-            "scope": "All searched clocks, bits, placements and estimators in this recording.",
+            "method": stable_x_random.METHOD,
+            "scope": "Random whole-frame folds per clock, bit, placement and estimator.",
             "clocks": stable,
         },
     )

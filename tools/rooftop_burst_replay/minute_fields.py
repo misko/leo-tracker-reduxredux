@@ -3,15 +3,14 @@
 import csv
 import json
 import sys
-import tempfile
 
 import numpy as np
 
 from tools.export_rooftop_x_bits import matched_ranks, xyz
 from tools.rooftop_burst_replay import channel_reference as channel
-from tools.rooftop_burst_replay import stable_x
+from tools.rooftop_burst_replay import random_id, stable_x
 from tools.rooftop_burst_replay.field_soft import field_soft
-from tools.rooftop_burst_replay.payload import HALF_WIDTH, REPORTS, fields, wide
+from tools.rooftop_burst_replay.payload import HALF_WIDTH, REPORTS, fields
 
 sys.path[:0] = [
     str(REPORTS / "2026_11_29_rooftop_x_recovery"),
@@ -19,7 +18,6 @@ sys.path[:0] = [
 ]
 import fit  # noqa: E402
 import frame_heatmap  # noqa: E402
-from frame_agreement import static_signs  # noqa: E402
 
 LABELS = [f"ID{b}" for b in reversed(range(16))] + [f"X{b}" for b in reversed(range(64))]
 
@@ -37,16 +35,18 @@ def reconcile_ids(results):
     )
 
 
-def number_decision(narrow, track):
-    epochs = [s["target"] for s in track["slots"] if s["target"] and s["target"]["accepted"]]
-    seed = [s["seed"] for s in track["slots"] if s["seed"]]
+def number_decision(narrow, track, *, burst, track_number):
     results = {}
-    for label, rows in (("integer_seeds", seed), ("fractional_starts", epochs)):
-        starts = np.array([r["sample_index"] for r in rows], dtype=float)
-        cfos = np.array([r["cfo_hz"] for r in rows], dtype=float)
-        result = wide.evaluate(narrow, starts, cfos, 0, len(narrow))
-        result.pop("control_and_target_fits", None)
-        results[label] = result
+    for label, key in (("integer_seeds", "seed"), ("fractional_starts", "target")):
+        slots = [s for s in track["slots"] if s[key] and (key == "seed" or s[key]["accepted"])]
+        results[label] = random_id.evaluate(
+            narrow,
+            [s[key]["sample_index"] for s in slots],
+            [s[key]["cfo_hz"] for s in slots],
+            [s["slot"] for s in slots],
+            burst,
+            track_number,
+        )
     return {**reconcile_ids(results), "reads": results}
 
 
@@ -61,7 +61,7 @@ def read_track(reader, track, rate):
     cfos = np.array([r["cfo_hz"] for r in targets if r], dtype=float)
     size = len(reader.samples)
     lo, hi = int(fields.T.min()) - HALF_WIDTH, int(fields.T.max()) + HALF_WIDTH
-    plan = xyz.soft.window_plan(starts, size, rate, aperture=(lo, hi))
+    plan = xyz.soft.window_plan(starts, size, rate, num_blocks=1, aperture=(lo, hi))
     clean = xyz.clean_apertures(plan, reader.rails)
     clean_targets = xyz.clean_apertures({s: (0, ()) for s in starts}, reader.rails)
     shared = np.array([s in clean for s in starts], dtype=bool)
@@ -118,35 +118,14 @@ def read_track(reader, track, rate):
     )
 
 
-def held_motion(data):
-    times = data["times"][data["eligible"]]
-    evidence = data["evidence"][:, 1]  # 17-unit phase, nominal and three null placements.
-    quarters = (times / 0.05).astype(np.int32)
-    counts = np.bincount(quarters, minlength=4)
-    predicted = np.full(len(times), np.nan)
-    if (counts == 0).any():
-        return dict(
-            status="insufficient_quarter_coverage", quarter_frames=counts.tolist()
-        ), predicted
-    t = times - 0.1
-    with tempfile.TemporaryDirectory(prefix="rooftop-motion-") as tmp:
-        study = fit.two_grids(
-            fit.compile_grid(tmp), np.ascontiguousarray(t), quarters, np.ascontiguousarray(evidence)
-        )
-    for row in study["folds"]:
-        if row["arm"] == "target":
-            held = quarters == row["fold"]
-            predicted[held] = row["moving"]["x_m"] + row["moving"]["v_mps"] * t[held]
-    motion = next(r["moving"] for r in study["full"] if r["arm"] == "target")
-    return dict(
-        status="exploratory_fit",
-        quarter_frames=counts.tolist(),
-        midpoint_x_m=motion["x_m"],
-        velocity_x_mps=motion["v_mps"],
-        fit_bits_lsb0=study["fit_bits_lsb0"],
-        held_scores=study["summary"],
-        folds=study["folds"],
-    ), predicted
+def held_consensus(signed, slots, folds):
+    """Predict each frame's signs from measured frames in the other random groups."""
+    reference = np.full_like(signed, np.nan)
+    for fold in np.unique(folds):
+        held = folds == fold
+        votes = np.nansum(signed[slots[~held]], axis=0)
+        reference[slots[held]] = np.where(votes == 0, np.nan, np.sign(votes))
+    return reference
 
 
 def write_csv(path, track, data):
@@ -185,8 +164,10 @@ def write_csv(path, track, data):
             )
 
 
-def track_products(directory, number, track, data, ident):
+def track_products(directory, number, track, data, ident, *, xy_motion):
     """Keep each original slot in the raw, repeated-bit and motion-aware plots."""
+    from tools.rooftop_burst_replay.xy_motion import frame_folds
+
     stem = f"clock-{number:02d}"
     title = f"Clock {number} · 17-carrier SSS"
 
@@ -196,19 +177,42 @@ def track_products(directory, number, track, data, ident):
     mask = data["eligible"]
     active = data["active"]
     signed = data["signed"]
-    quarters = np.full(len(mask), -1)
-    quarters[active] = (data["times"][active] / 0.05).astype(int)
-    static = static_signs(signed, active, mask, quarters)
+    slots = np.flatnonzero(mask)
+    seed = xy_motion["seeds"][0]
+    folds = frame_folds(xy_motion["burst"], number, slots, seed)
+    static = held_consensus(signed, slots, folds)
     frame_heatmap.render(make("bits.png"), title, signed, active, mask, mode="bits")
     frame_heatmap.render(
-        make("consistency.png"), title, signed * static, active, mask, mode="static"
+        make("consistency.png"), title, signed * static, active, mask, mode="random_static"
     )
-    motion, predicted = held_motion(data)
-    if motion["status"] == "exploratory_fit":
-        moving = static.copy()
-        moving[:, 16:] = np.nan
-        moving[mask, 16:] = fit.signs(predicted, np.arange(63, -1, -1))
-        frame_heatmap.render(make("motion.png"), title, signed * moving, active, mask, mode="held")
+    motion = dict(
+        status=xy_motion["status"],
+        split_method="random_frame",
+        seed=seed,
+        consistency_slots=slots.tolist(),
+        consistency_folds=folds.tolist(),
+    )
+    if xy_motion["status"] == "analyzed":
+        x = xy_motion["axes"]["X"]
+        fit_slots = np.asarray(xy_motion["slot"], dtype=int)
+        fit_folds = np.asarray(xy_motion["folds"][0], dtype=int)
+        # Fits can exclude frames where the paired X/Y aperture was incomplete.
+        moving = held_consensus(signed, fit_slots, fit_folds)
+        moving[fit_slots, 16:] = fit.signs(x["held_target_m"]["moving"], np.arange(63, -1, -1))
+        fit_mask = np.zeros_like(mask)
+        fit_mask[fit_slots] = True
+        frame_heatmap.render(
+            make("motion.png"), title, signed * moving, active, fit_mask, mode="random_held"
+        )
+        low_bit, high_bit = xy_motion["fitted_bit_range_lsb0"]
+        motion.update(
+            midpoint_x_m=x["midpoint_m"],
+            velocity_x_mps=x["velocity_mps"],
+            fit_slots=fit_slots.tolist(),
+            fit_folds=fit_folds.tolist(),
+            fit_bits_lsb0=list(range(low_bit, high_bit + 1)),
+            xy_fit_artifact=f"{stem}-xy-motion.json",
+        )
     write_csv(make("frames.csv"), track, data)
     make("fits.json").write_text(json.dumps(motion, allow_nan=False, indent=2) + "\n")
     make("id.json").write_text(json.dumps(ident, allow_nan=False, indent=2) + "\n")
@@ -226,6 +230,6 @@ def track_products(directory, number, track, data, ident):
         motion={
             k: v
             for k, v in motion.items()
-            if k in ("status", "midpoint_x_m", "velocity_x_mps", "quarter_frames")
+            if k in ("status", "split_method", "midpoint_x_m", "velocity_x_mps")
         },
     )

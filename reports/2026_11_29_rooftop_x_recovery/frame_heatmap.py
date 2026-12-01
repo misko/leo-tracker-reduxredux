@@ -29,6 +29,15 @@ MODES = {
         "X is scored only where the causal orbital prediction keeps the same bit "
         "throughout the time bracket.",
     ),
+    "random_static": (
+        "Agreement with held-out bit consensus",
+        "For each row, the other random frame groups vote on each ID and X bit.",
+    ),
+    "random_held": (
+        "Agreement with held-out ID and moving X",
+        "Other random frame groups predict ID by consensus and fit X63–37. "
+        "X36–0 show extrapolated predictions.",
+    ),
 }
 MISSING = "#bec4cb"
 STATUS_COLORS = ("#eef0f2", "#cf8822", "#273f55")
@@ -150,7 +159,7 @@ def render(path, name, scores, accepted, eligible, *, mode):
     stripe.yaxis.label.set_size(10)
     stripe.spines[:].set_visible(False)
     image = _bit_panels(id_axis, x_axis, values)
-    if mode == "held":
+    if mode in ("held", "random_held"):
         x_axis.axvline(26.5, color="#233b47", linestyle=(0, (3, 3)), linewidth=0.8, alpha=0.9)
     _scale(figure, image, [0.10, 0.12, 0.47, 0.018], mode)
     figure.text(0.615, 0.168, "Frame status strip", va="top", fontsize=10)

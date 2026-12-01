@@ -24,14 +24,14 @@ def native_grid():
         return fit.compile_grid(tmp)
 
 
-def frame_folds(burst, number, slots, seed):
+def frame_folds(burst, number, slots, seed, *, groups=FOLDS):
     """Hash the physical slot labels; each frame always stays together across fields and arms."""
     ranked = sorted(
         range(len(slots)),
         key=lambda j: hashlib.sha256(f"{seed}/{burst}/{number}/{slots[j]}".encode()).digest(),
     )
     folds = np.empty(len(slots), dtype=np.int32)
-    folds[ranked] = np.arange(len(slots)) % FOLDS
+    folds[ranked] = np.arange(len(slots)) % groups
     return folds
 
 

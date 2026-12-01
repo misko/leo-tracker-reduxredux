@@ -6,10 +6,8 @@ import pytest
 from tools import replay_rooftop_burst as replay
 
 
-def write_products(_, staging, family_size, *, chronological=False):
+def write_products(_, staging, family_size):
     for name in replay.PRODUCTS:
-        if chronological and name == "random-linear-fits.png":
-            continue
         (staging / name).write_text(f"{name}-{family_size}")
 
 
@@ -28,7 +26,7 @@ def test_publication_is_complete_repeatable_and_preserves_existing_results(tmp_p
 
 
 def test_partial_analysis_leaves_no_report(tmp_path, monkeypatch):
-    def fail(_, staging, __, *, chronological=False):
+    def fail(_, staging, __):
         (staging / "partial").touch()
         raise ValueError("invalid evidence")
 
@@ -38,13 +36,15 @@ def test_partial_analysis_leaves_no_report(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_archived_mode_seals_only_historical_products(tmp_path, monkeypatch):
-    monkeypatch.setattr(replay, "analyze", write_products)
-    dest = tmp_path / "report"
-    replay.run(tmp_path / "burst", dest, chronological=True)
-    assert set(json.loads((dest / "sha256.json").read_text())) == (
-        set(replay.PRODUCTS) - {"random-linear-fits.png"}
+def test_cli_rejects_a_time_based_holdout(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(
+        sys, "argv", ["replay", "capture", "--output", str(tmp_path), "--holdout", "chronological"]
     )
+    with pytest.raises(SystemExit) as exc:
+        replay.main()
+    assert exc.value.code == 2 and not list(tmp_path.iterdir())
 
 
 def test_output_cannot_overwrite_recording_or_qnap(tmp_path):

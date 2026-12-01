@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from tools import analyze_minute_burst as worker
 from tools.rooftop_burst_replay import minute_fields as fields
@@ -34,15 +35,16 @@ def test_stable_bits_deduplicate_estimators_and_abstain_if_they_disagree():
     assert worker.stable_calls({"methods": methods}) == [dict(bit=63, value=1, methods=["a", "b"])]
 
 
-def test_motion_requires_coverage_in_each_physical_quarter():
-    data = dict(
-        times=np.array([0.01, 0.02, 0.12]),
-        eligible=np.array([True, False, True]),
-        evidence=np.zeros((2, 3, 4, 64)),
-    )
-    result, predictions = fields.held_motion(data)
-    assert result == dict(status="insufficient_quarter_coverage", quarter_frames=[1, 0, 1, 0])
-    assert np.isnan(predictions).all()
+def test_bit_consensus_excludes_held_frames_and_masks_ties():
+    signed = np.array([[-1.0, 1.0], [1.0, np.nan], [1.0, 1.0], [-1.0, -1.0], [-1.0, -1.0]])
+    slots = np.array([0, 1, 3, 4])
+    folds = np.array([1, 0, 0, 1])
+    ref = fields.held_consensus(signed, slots, folds)
+    np.testing.assert_array_equal(ref[2], [np.nan, np.nan])
+    np.testing.assert_array_equal(ref[0], [np.nan, -1])
+    np.testing.assert_array_equal(ref[1], [-1, np.nan])
+    np.testing.assert_array_equal(ref[0], ref[4])
+    np.testing.assert_array_equal(ref[1], ref[3])
 
 
 @pytest.mark.parametrize("mode", ["manual", "slow_attack"])
@@ -113,13 +115,15 @@ def test_no_clock_publication_is_atomic_repeatable_and_verified(tmp_path, monkey
     prior = json.loads((output / "velocity-prior.json").read_bytes())
     assert result["velocity_prior"] == dict(
         method=worker.velocity_prior.METHOD,
+        algorithm_name="FULLSAMP01",
         status="no_clock",
         measured_clocks=0,
         supported_by_clock=[],
     )
     assert prior["manifest_sha256"] == source["manifest_sha256"] and prior["clocks"] == []
     for key in ("bits_png", "folds_png"):
-        assert (output / prior[key]).read_bytes().startswith(b"\x89PNG")
+        with Image.open(output / prior[key]) as im:
+            assert im.format == "PNG" and "FULLSAMP01" in im.info["Title"]
     fit = next(a for a in result["artifacts"] if a["name"] == "random-linear-fits.png")
     assert fit["kind"] == "png" and fit["label"] == "Random-frame and full-window frequency fits"
     assert (output / fit["name"]).read_bytes().startswith(b"\x89PNG")
@@ -136,7 +140,7 @@ def test_no_clock_publication_is_atomic_repeatable_and_verified(tmp_path, monkey
         assert entry["byte_count"] == len(blob)
         assert entry["sha256"] == hashlib.sha256(blob).hexdigest()
     assert worker.run(burst, output) == result
-    (output / "stable-x.json").write_text("{}")
+    (output / "stable-x-random.json").write_text("{}")
     with pytest.raises(ValueError, match="seal"):
         worker.run(burst, output)
 
@@ -157,11 +161,13 @@ def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
         times=np.array([0.001]), eligible=np.array([True]), evidence=np.zeros((1, 3, 4, 64))
     )
     monkeypatch.setattr(fields, "read_track", lambda *_: data)
-    monkeypatch.setattr(fields, "number_decision", lambda _, t: t["tag"])
+    monkeypatch.setattr(fields, "number_decision", lambda _, t, **kw: t["tag"])
     monkeypatch.setattr(
         fields,
         "track_products",
-        lambda d, n, t, a, i: dict(clock=n, confirmed_id=i, accepted_frames=1, eligible_frames=1),
+        lambda d, n, t, a, i, **kw: dict(
+            clock=n, confirmed_id=i, accepted_frames=1, eligible_frames=1
+        ),
     )
     # This test exercises publication and sealing with independent decisions for the two clocks.
     models = {key: {"score": [0.25] * 35} for key in ("static", "moving", "free_bit")}
@@ -263,9 +269,16 @@ def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
     prior_index = json.loads((tmp_path / "velocity-prior.json").read_bytes())
     assert record["velocity_prior"]["supported_by_clock"] == [dict(clock=1, x=3, y=2)]
     assert prior_index["method"] == worker.velocity_prior.METHOD
+    assert (
+        prior_index["algorithm_name"] == record["velocity_prior"]["algorithm_name"] == "FULLSAMP01"
+    )
+    stable = json.loads((tmp_path / "stable-x-random.json").read_bytes())
+    assert stable["method"] == "random-frame-stable-x-v1"
+    assert all(c["slot"] == [0] and len(c["folds"]) == 3 for c in stable["clocks"].values())
     for entry in prior_index["clocks"]:
         raw = json.loads((tmp_path / entry["json"]).read_bytes())
         assert raw["clock"] == entry["clock"] and raw["schema"] == worker.velocity_prior.SCHEMA
+        assert raw["algorithm_name"] == "FULLSAMP01"
         assert raw["manifest_sha256"] == prior_index["manifest_sha256"]
         assert {entry["bits_png"], entry["folds_png"]} <= {a["name"] for a in record["artifacts"]}
     short, abstention = [c["velocity_prior"] for c in record["clocks"]]
@@ -304,6 +317,7 @@ def test_worker_staging_contains_grid_source_and_scientific_modules():
     assert "tools/rooftop_burst_replay/channel_reference.py" in files
     assert "tools/rooftop_burst_replay/xy_motion.py" in files
     for name in (
+        "stable_x_random.py",
         "velocity_prior.py",
         "velocity_plots.py",
         "velocity_scores.cc",

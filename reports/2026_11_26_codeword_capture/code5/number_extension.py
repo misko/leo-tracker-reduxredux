@@ -11,7 +11,7 @@ import ten_msps as ten
 from scipy import io
 
 
-def read_extra(z, cfo, quality, number):
+def read_extra(z, cfo, quality, number, *, first_group_size=None):
     indices = np.arange(30)
     grid = nd.DATA[228 + 8 * 24 + indices]
     obs = z[:, np.searchsorted(pool.PHYSICAL_BINS, grid)]
@@ -23,7 +23,8 @@ def read_extra(z, cfo, quality, number):
     held = (obs[:, 26:30] * (phase.conj() / np.maximum(abs(phase), 1e-20))[:, None]).real
     usable = (abs((grid[None, 26:30] + 71) * nd.SPACING + cfo[:, None]) + 75000) <= 3.9e6
     out = []
-    for selection in np.array_split(np.arange(len(z)), 2):
+    groups = 2 if first_group_size is None else [first_group_size]
+    for selection in np.array_split(np.arange(len(z)), groups):
         estimates = []
         for j in range(4):
             test = selection[usable[selection, j]]

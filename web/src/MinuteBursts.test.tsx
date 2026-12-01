@@ -12,7 +12,7 @@ const recording={samples_per_rx:12_000_000,iq_bytes:48_000_000,actual_if_hz:1_32
 afterEach(()=>{cleanup(); vi.unstubAllGlobals(); window.history.replaceState({},"","/");});
 
 it("opens the measured clock's all-64 PNG and exposes its fit checks, folds and study plots",async()=>{
-  const summary={status:"measured",supported_by_clock:[{clock:2,x:27,y:26}]};
+  const summary={method:"all64-velocity-prior-v1",algorithm_name:"FULLSAMP01",status:"measured",supported_by_clock:[{clock:2,x:27,y:26}]};
   const x={consensus_supported_bits:27,consensus_changing_bits:7,primary_exact_64:0,
     lower_supported_bits:3,reproducible_bits:15,velocity_mps:4750,
     quality:{passes:true,fold_span_mps:20,estimator_difference_mps:15}};
@@ -25,7 +25,7 @@ it("opens the measured clock's all-64 PNG and exposes its fit checks, folds and 
     ? {items:[{...row,clock_count:2,velocity_prior:summary}]} : {...row,report:{
       velocity_prior:summary,clocks,artifacts:[...report.artifacts,...plots]},recording}})));
   render(<MinuteBursts/>);
-  expect(await screen.findByRole("heading",{name:"All-64 X/Y motion"})).toBeInTheDocument();
+  expect(await screen.findByRole("heading",{name:"FULLSAMP01 · All-64 X/Y motion"})).toBeInTheDocument();
   expect(screen.getByText("Only 9 clean frames.")).toBeInTheDocument();
   expect(screen.getByText("C2 · 27 / 26")).toBeInTheDocument();
   const table=within(screen.getByRole("table",{name:"All-64 position-bit and velocity results"}));
@@ -40,14 +40,19 @@ it("opens the measured clock's all-64 PNG and exposes its fit checks, folds and 
   expect(screen.getByRole("link",{name:/across 298 clocks/})).toHaveAttribute("href","/reports/rooftop-velocity-prior/held-bit-support.png");
 });
 
-it("renders velocity availability and both image links for a new no-clock scan",async()=>{
-  const summary={status:"no_clock",supported_by_clock:[]};
+it.each([
+  ["FULLSAMP01", "FULLSAMP01 · All-64 X/Y motion"],
+  [undefined, "All-64 X/Y motion"],
+])("renders availability and both PNGs for a no-clock scan labeled %s",async(algorithmName,heading)=>{
+  const summary={method:"all64-velocity-prior-v1",algorithm_name:algorithmName,status:"no_clock",supported_by_clock:[]};
   const plots=["velocity-bits","velocity-folds"].map(name=>({name:name+".png",label:name,kind:"png"}));
   const empty={...row,status:"no_clock",velocity_prior:summary};
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
     ? {items:[empty]} : {...empty,recording,report:{clocks:[],artifacts:plots,velocity_prior:summary}}})));
   render(<MinuteBursts/>);
   expect(await screen.findByText(/No frame clock passed acquisition/)).toBeInTheDocument();
+  expect(screen.getByRole("heading",{name:heading})).toBeInTheDocument();
+  if (!algorithmName) expect(screen.queryByText(/FULLSAMP01/)).not.toBeInTheDocument();
   expect(screen.queryByRole("table",{name:"All-64 position-bit and velocity results"})).not.toBeInTheDocument();
   expect(screen.getByLabelText("Plot")).toHaveValue(plots[0].name);
   fireEvent.change(screen.getByLabelText("Plot"),{target:{value:plots[1].name}});
@@ -87,6 +92,7 @@ it("prioritizes the first fitted clock's signed motion, agreement, counts and PN
     ? {items:[{...row,clock_count:2,xy_motion:motion}]} : {...row,report:withMotion,recording}})));
   render(<MinuteBursts/>);
   expect(await screen.findByText("Only 3 eligible frames.")).toBeInTheDocument();
+  expect(screen.queryByRole("heading",{name:/FULLSAMP01/})).not.toBeInTheDocument();
   expect(screen.getByText("C2 · 20 / 0")).toBeInTheDocument();
   const clock=within(screen.getByRole("region",{name:"Motion for clock 2"}));
   expect(clock.getByText("145 eligible frames")).toBeInTheDocument();

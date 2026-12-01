@@ -23,7 +23,11 @@ On each acquired clock the analyzer randomly assigns all nominal frame opportuni
 
 The dashed line on the frequency plot is a separate descriptive estimate fitted to all available training preambles after validation. Colored points show predictions for each excluded fold. The existing ID and X payload analyses use the corrected accepted frames and keep their own consistency and control checks.
 
-## Standard all-64 position and velocity fit
+## FULLSAMP01 all-64 position and velocity fit
+
+FULLSAMP01 uses reproducible random splits of whole frames within each 200 ms recording. Each frame's bit measurements and displaced controls stay together. Timestamps still determine elapsed time for fitting position and frequency. The group assignments determine which measurements a fit can use and which ones score its predictions. The velocity index and clock ledgers carry `algorithm_name: FULLSAMP01` alongside the existing method identifier `all64-velocity-prior-v1`.
+
+The per-clock ID ledger records how frames were assigned for independent ID reads. The stable-sign ledger (`stable-x-random.json`) records the eligible slots, seeds and fold assignments. A stable X sign must agree across all three random partitions and beat the displaced controls on every held fold. A separate noise check flips nearby frames together to account for shared disturbances. These checks measure repeatability within the recording.
 
 Every new verified 60 MS/s minute window publishes a velocity-prior index. Each clock with at least 24 usable frames covering both position fields gets an X and a Y fit. Both use the same 17-carrier measurements and frame assignments as the upper-27 comparison below. Bit 63 is the MSB and bit 0 is the LSB. Coarse position bits anchor the midpoint. The velocity search weights fraction bits by their cell width, expected motion over the burst and spatial search resolution. A frozen global historical prior supplies component speeds within ±8 km/s. Its date range and source hashes are in the index.
 

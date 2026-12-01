@@ -41,14 +41,6 @@ def _frequency_scores(iq, starts, templates, frequencies):
     return total.max(axis=1)
 
 
-def fit_constant(iq, starts, templates, seed_cfo):
-    """Optimize both preambles on the training opportunities over a local 250 Hz grid."""
-    frequencies = seed_cfo + linear_carrier.MID_OFFSETS
-    frequencies = frequencies[abs(frequencies) <= wide.DEFAULT_CFO_HZ]
-    scores = _frequency_scores(iq, starts, templates, frequencies)
-    return int(frequencies[np.argmax(scores.mean(axis=0))])
-
-
 def measure(iq, predicted, lag, templates, cfo, offset):
     """Evaluate three adjacent timing hypotheses, reversing displaced controls at an edge."""
     phase = np.exp(-2j * np.pi * np.arange(len(templates[0])) * cfo / RATE)
@@ -66,12 +58,10 @@ def measure(iq, predicted, lag, templates, cfo, offset):
     return None
 
 
-def _fit_training(iq, templates, ticks, seed_ticks, samples, seeds, training, *, chronological):
+def _fit_training(iq, templates, ticks, seed_ticks, samples, seeds, training):
     seed_mask = training[seed_ticks]
     reference_time = len(iq) / (2 * RATE)
-    fit = dict(training_seeds=int(seed_mask.sum()))
-    if not chronological:
-        fit["reference_time_s"] = reference_time
+    fit = dict(training_seeds=int(seed_mask.sum()), reference_time_s=reference_time)
     if fit["training_seeds"] < 2:
         return dict(fit, status="insufficient training seeds"), None
     period, origin = np.polyfit(seed_ticks[seed_mask], samples[seed_mask], 1)
@@ -89,21 +79,17 @@ def _fit_training(iq, templates, ticks, seed_ticks, samples, seeds, training, *,
     if not len(starts):
         return dict(fit, status="no complete training preambles"), None
     seed = int(np.median([seeds[k]["cfo_hz"] for k in seed_ticks[seed_mask]]))
-    if chronological:
-        mid = fit_constant(iq, starts, templates, seed)
-    else:
-        frequencies = linear_carrier.frequency_grid(seed, reference_time)
-        scores = _frequency_scores(iq, starts, templates, frequencies)
-        mid, slope = linear_carrier.fit_line(
-            scores,
-            starts / RATE - reference_time,
-            frequencies,
-            seed,
-            reference_time,
-            wide.DEFAULT_CFO_HZ,
-        )
-        fit["slope_hz_s"] = slope
-    fit.update(status="fitted", training_slots=len(starts), cfo_hz=mid)
+    frequencies = linear_carrier.frequency_grid(seed, reference_time)
+    scores = _frequency_scores(iq, starts, templates, frequencies)
+    mid, slope = linear_carrier.fit_line(
+        scores,
+        starts / RATE - reference_time,
+        frequencies,
+        seed,
+        reference_time,
+        wide.DEFAULT_CFO_HZ,
+    )
+    fit.update(status="fitted", training_slots=len(starts), cfo_hz=mid, slope_hz_s=slope)
     return fit, np.rint(UPSAMPLE * expected).astype(int)
 
 
@@ -116,18 +102,14 @@ def refine_track(
     *,
     burst_key="in-memory",
     clock_number=1,
-    chronological=False,
 ):
     ticks, seed_ticks = slot_grid(samples, clock["period_samples"], len(iq))
     seeds = {int(k): by_sample[s] for k, s in zip(seed_ticks, samples, strict=True)}
-    membership = (
-        ticks * linear_carrier.FOLD_COUNT // len(ticks)
-        if chronological
-        else linear_carrier.frame_folds(len(ticks), burst_key, clock_number)
-    )
+    membership = linear_carrier.frame_folds(len(ticks), burst_key, clock_number)
     slots = [
         dict(
             slot=int(t),
+            fold=int(membership[t]),
             predicted_sample=None,
             seed=seeds.get(t),
             target=None,
@@ -135,14 +117,11 @@ def refine_track(
         )
         for t in ticks
     ]
-    if not chronological:
-        for row, fold_id in zip(slots, membership, strict=True):
-            row["fold"] = int(fold_id)
     folds = []
     fit_inputs = (iq, templates, ticks, seed_ticks, np.asarray(samples), seeds)
     for fold in range(linear_carrier.FOLD_COUNT):
         training = membership != fold
-        fit, eighths = _fit_training(*fit_inputs, training, chronological=chronological)
+        fit, eighths = _fit_training(*fit_inputs, training)
         folds.append(dict(fit, fold=fold))
         if eighths is None:
             continue
@@ -150,10 +129,8 @@ def refine_track(
             predicted = int(eighths[t])
             row = slots[t]
             row["predicted_sample"] = predicted / UPSAMPLE
-            cfo = fit["cfo_hz"]
-            if not chronological:
-                seconds = row["predicted_sample"] / RATE - fit["reference_time_s"]
-                cfo = round(cfo + fit["slope_hz_s"] * seconds)
+            seconds = row["predicted_sample"] / RATE - fit["reference_time_s"]
+            cfo = round(fit["cfo_hz"] + fit["slope_hz_s"] * seconds)
             for name, (offset, lag) in ARM_SPECS.items():
                 score = measure(iq, predicted, lag, templates, cfo, offset)
                 if name == "target":
@@ -162,10 +139,7 @@ def refine_track(
                     row["controls"][name] = score
     # The full-window fit describes the observation; the gates above use only held-out predictions.
     track = dict(seed_count=len(samples), clock=clock, slots=slots, folds=folds)
-    if not chronological:
-        track["full_window_fit"], _ = _fit_training(
-            *fit_inputs, np.ones(len(ticks), dtype=bool), chronological=False
-        )
+    track["full_window_fit"], _ = _fit_training(*fit_inputs, np.ones(len(ticks), dtype=bool))
     return track
 
 
@@ -205,7 +179,7 @@ def acquisition_diagnostics(iq, source):
     return _acquire(iq, source, True)[3]
 
 
-def recover(iq, source, *, diagnostics=False, chronological=False):
+def recover(iq, source, *, diagnostics=False):
     """Run blind acquisition directly on native complex IQ. Source is its verified receipt."""
     seeds, wrong, groups, details = _acquire(iq, source, diagnostics)
     by_sample = {r["sample_index"]: r for r in seeds}
@@ -224,18 +198,16 @@ def recover(iq, source, *, diagnostics=False, chronological=False):
             templates,
             burst_key=burst_key,
             clock_number=i,
-            chronological=chronological,
         )
         for i, (samples, clock) in enumerate(groups, 1)
     ]
     result = dict(seed_count=len(seeds), seed_wrong_spacing_count=len(wrong), tracks=tracks)
-    if not chronological:
-        result["holdout"] = dict(
-            method=linear_carrier.METHOD,
-            fold_count=linear_carrier.FOLD_COUNT,
-            seed=linear_carrier.FOLD_SEED,
-            burst_key=burst_key,
-        )
+    result["holdout"] = dict(
+        method=linear_carrier.METHOD,
+        fold_count=linear_carrier.FOLD_COUNT,
+        seed=linear_carrier.FOLD_SEED,
+        burst_key=burst_key,
+    )
     if details is not None:
         result["acquisition"] = details
     return result

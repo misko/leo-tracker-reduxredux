@@ -61,7 +61,7 @@ def verified_gain_metrics(manifest, receipt):
     ]
 
 
-def build(receipt, measured, clocks, id_reads, cp, gain_metrics):
+def build(receipt, measured, clocks, id_reads, cp, gain_metrics, *, stable_x_method=None):
     rf = minute_quality.quality(receipt, measured)
     tuning = []
     if "actual_if_hz" in receipt:
@@ -133,11 +133,12 @@ def build(receipt, measured, clocks, id_reads, cp, gain_metrics):
             metric("Clipped samples", rf["clipped_samples"]),
             metric(
                 "Cyclic prefix above controls",
-                f"{cp['positive_quarters']} / {cp['tested_quarters']} quarters"
+                f"{cp['positive_quarters']} / {cp['tested_quarters']} time intervals"
                 if cp["tested_quarters"]
                 else None,
-                detail="The expected OFDM prefix repetition exceeds all five displaced controls "
-                "in each counted 50 ms quarter. Other signals can share this pattern.",
+                detail="Each 50 ms interval compares the received cyclic-prefix pattern with five "
+                "displaced controls measured in that interval. This count describes when the "
+                "pattern is present. Other signals can share it.",
             ),
         ),
         stage(
@@ -252,7 +253,12 @@ def build(receipt, measured, clocks, id_reads, cp, gain_metrics):
             metric(
                 "Stable X bits per clock",
                 ", ".join(str(len(c["stable_bits"])) for c in clocks) if n else None,
-                detail="64 possible positions per clock. Qualifying estimators agree on the value.",
+                detail="Each estimator learns a bit value from training frames. Across all three "
+                "random splits, every held-out fold must favor that value over all three controls. "
+                "Each placement also has a multiple-testing check across bits, estimators and "
+                "clocks. Qualifying estimators agree on the value."
+                if stable_x_method == "random-frame-stable-x-v1"
+                else "64 possible positions per clock. Qualifying estimators agree on the value.",
             ),
             metric(
                 "Frames passing record markers",

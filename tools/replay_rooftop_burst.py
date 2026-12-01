@@ -20,7 +20,7 @@ PRODUCTS = (
 )
 
 
-def analyze(burst, staging, family_size, *, chronological=False):
+def analyze(burst, staging, family_size):
     sys.path.insert(0, str(ROOT / "reports" / "2026_11_29_rooftop_id_200ms"))
     from compare_id import read_science
 
@@ -31,11 +31,11 @@ def analyze(burst, staging, family_size, *, chronological=False):
     # Use the same manifest, continuity, witness and IQ digest checks as the recorder replay.
     pairs, source = read_science(burst)
     iq = pairs[:, 0].astype("float32") + 1j * pairs[:, 1].astype("float32")
-    sync = recover(iq, source, chronological=chronological)
+    sync = recover(iq, source)
     del iq
     payload = decode_payload(burst, pairs, source, sync["tracks"], family_size=family_size)
     record = dict(
-        schema="leo.offline-rooftop-burst-replay/v1",
+        schema="leo.offline-rooftop-burst-replay/v2",
         source=source,
         coordinate_family_size=family_size,
         synchronization=sync,
@@ -52,7 +52,7 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def run(burst, output, family_size=24, *, chronological=False):
+def run(burst, output, family_size=24):
     """Build a complete directory, publish it atomically, or verify an identical earlier run."""
     burst, output = Path(burst).resolve(), Path(output).resolve()
     if output.is_relative_to(burst) or output.is_relative_to("/mnt/qnap01"):
@@ -63,12 +63,8 @@ def run(burst, output, family_size=24, *, chronological=False):
     with tempfile.TemporaryDirectory(prefix=".rooftop-replay-", dir=output.parent) as tmp:
         staging = Path(tmp) / "report"
         staging.mkdir()
-        analyze(burst, staging, family_size, chronological=chronological)
-        hashes = {
-            name: digest(staging / name)
-            for name in PRODUCTS
-            if not (chronological and name == "random-linear-fits.png")
-        }
+        analyze(burst, staging, family_size)
+        hashes = {name: digest(staging / name) for name in PRODUCTS}
         manifest = json.dumps(hashes, sort_keys=True, indent=2) + "\n"
         (staging / "sha256.json").write_text(manifest)
         try:
@@ -95,9 +91,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="destination for this burst")
     parser.add_argument(
         "--holdout",
-        choices=("random-linear", "chronological"),
+        choices=("random-linear",),
         default="random-linear",
-        help="use chronological quarters and constant carrier to reproduce historical reports",
+        help="fit and validate on random whole-frame groups within this recording",
     )
     parser.add_argument(
         "--family-size",
@@ -107,9 +103,7 @@ def main():
     )
     args = parser.parse_args()
     try:
-        status = run(
-            args.burst, args.output, args.family_size, chronological=args.holdout == "chronological"
-        )
+        status = run(args.burst, args.output, args.family_size)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.exit(1, f"Replay failed: {exc}\n")
     print(f"{status}: {args.output.resolve() / 'summary.md'}")
