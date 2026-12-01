@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {decibels, MinuteQuality, type BurstQuality} from "./MinuteQuality";
 import {MinuteMotion, type MotionClock, type MotionSummary} from "./MinuteMotion";
+import {MinuteVelocity, type VelocityClock, type VelocitySummary} from "./MinuteVelocity";
 import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
@@ -14,15 +15,16 @@ type Row = {
   previous_gap_samples?: number | null; previous_gap_host_bracket_ns?: [number,number] | null;
   quality?: BurstQuality | null;
   xy_motion?: MotionSummary;
+  velocity_prior?: VelocitySummary;
 };
 type Schedule = {active: boolean; enabled: boolean; expires_utc_ns: number | null};
 type Page = {items: Row[]; next_before: string | null; schedule: Schedule | null};
 type Artifact = {name: string; label: string; kind: string};
-type Clock = MotionClock & {accepted_frames: number; eligible_frames: number;
+type Clock = MotionClock & VelocityClock & {accepted_frames: number; eligible_frames: number;
   stable_bits: {bit: number; value: number}[]};
 type Detail = Row & {
   capture_state?: {attempts?: number; rejected_overflows?: number; gain_before_db?: number | null; gain_after_db?: number | null};
-  report: {artifacts: Artifact[]; clocks: Clock[]; xy_motion?: MotionSummary} | null;
+  report: {artifacts: Artifact[]; clocks: Clock[]; xy_motion?: MotionSummary; velocity_prior?: VelocitySummary} | null;
   recording: {sample_rate_hz: number; actual_if_hz: number; rf_bandwidth_hz: number; samples_per_rx: number;
     iq_bytes: number; gain_mode: string; science_files: string[]; witness_file: string} | null;
 };
@@ -92,9 +94,12 @@ export function MinuteBursts() {
   const [plot, setPlot] = useState("");
   const report = detail?.report;
   const images = report?.artifacts.filter(a => a.kind === "png") ?? [];
+  const velocityClock = report?.clocks.find(c => c.velocity_prior?.status === "analyzed") ?? report?.clocks[0];
+  const velocityPlot = velocityClock ? `clock-${String(velocityClock.clock).padStart(2,"0")}-velocity-bits.png` : "velocity-bits.png";
   const motionClock = report?.clocks.find(c => c.xy_motion?.status === "analyzed") ?? report?.clocks[0];
   const motionPlot = motionClock ? `clock-${String(motionClock.clock).padStart(2,"0")}-xy-motion.png` : "xy-motion.png";
   const currentPlot = images.find(a => a.name === plot)
+    ?? images.find(a => a.name === velocityPlot)
     ?? images.find(a => a.name === motionPlot)
     ?? images.find(a => a.name === "random-linear-fits.png") ?? images[0];
   const schedule = page?.schedule;
@@ -120,7 +125,7 @@ export function MinuteBursts() {
           <th scope="col" title="Estimated signal-to-interference-plus-noise ratio from held-out preambles and displaced controls. The residual also includes waveform mismatch.">Preamble<small>est. SINR, dB</small></th>
           <th scope="col" title="Candidate starts passing the preamble pair test">Seed<small>pairs</small></th><th scope="col">Frames</th>
           <th scope="col" title="Stable X bit calls">Stable X</th>
-          <th scope="col" title="Supported X and Y positions per clock under the constant-velocity fit (bits 63–37)">Motion<small>X / Y</small></th>
+          <th scope="col" title="Supported X and Y bit positions per clock. Older reports cover bits 63–37.">Motion<small>X / Y</small></th>
           <th scope="col" title="Confirmed spacecraft number">ID</th></tr></thead>
         <tbody>{page.items.map(row => <tr key={row.id} className={row.id === id ? "minute-selected" : ""}>
           <th scope="row"><button type="button" onClick={() => select(row.id)} aria-current={row.id === id ? "true" : undefined}
@@ -133,10 +138,11 @@ export function MinuteBursts() {
             {!row.gain_mode && row.planned_gain_mode && <small>Planned</small>}</td>
           <td>{decibels(row.quality?.rf_dbfs)}</td><td>{decibels(row.quality?.preamble_sinr_db)}</td><td>{row.quality?.seed_pairs ?? "—"}</td>
           <td>{row.accepted_frames ?? "—"}</td><td>{row.status === "no_clock" ? "—" : row.stable_x_bits ?? "—"}</td>
-          <td>{row.xy_motion?.supported_by_clock?.length ? row.xy_motion.supported_by_clock.map(c =>
+          <td>{(row.velocity_prior ?? row.xy_motion)?.supported_by_clock?.map(c =>
             <div key={c.clock} title={`Clock ${c.clock} · ${c.x} supported X positions, ${c.y} supported Y positions`}>
               {(row.clock_count ?? 0) > 1 && `C${c.clock} · `}{c.x} / {c.y}
-            </div>) : "—"}</td>
+              {!row.velocity_prior && <small>Upper 27</small>}
+            </div>)}{!(row.velocity_prior ?? row.xy_motion)?.supported_by_clock?.length && "—"}</td>
           <td>{row.confirmed_ids?.join(", ") || "—"}</td></tr>)}</tbody></table></div>
           <p className="minute-table-key">— No value available</p></>
         : <p>No scheduled capture attempts on this page.</p>}
@@ -165,7 +171,9 @@ export function MinuteBursts() {
           {dropped != null && ` · ${dropped} dropped for receiver overflow`}</p>}
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
-          <MinuteMotion summary={report.xy_motion} clocks={report.clocks}/>
+          {report.velocity_prior
+            ? <MinuteVelocity summary={report.velocity_prior} clocks={report.clocks}/>
+            : <MinuteMotion summary={report.xy_motion} clocks={report.clocks}/>}
           {currentPlot && <figure>{images.length > 1 && <label>Plot <select value={currentPlot.name} onChange={e => setPlot(e.target.value)}>
             {images.map(a => <option key={a.name} value={a.name}>{a.label}</option>)}</select></label>}
             <a href={`${prefix}/artifacts/${encodeURIComponent(currentPlot.name)}`}><img src={`${prefix}/artifacts/${encodeURIComponent(currentPlot.name)}`}
@@ -173,6 +181,9 @@ export function MinuteBursts() {
         {(report || detail.quality?.stages?.length) ? <MinuteQuality quality={detail.quality} result={detail} noClock={detail.status === "no_clock"}/>
           : (detail.status === "skipped" || detail.status === "failed") && <p>Acquisition ended before a window verified. RF power, timing, and payload measurements are unavailable.</p>}
         {report && <>
+          {report.velocity_prior && report.xy_motion && <details><summary>Upper-27 motion comparison</summary>
+            <MinuteMotion summary={report.xy_motion} clocks={report.clocks}/>
+          </details>}
           {report.clocks.map(c => <p key={c.clock}><b>Clock {c.clock}</b> · {c.accepted_frames} synchronized · {c.eligible_frames} eligible
             {c.stable_bits.length ? ` · Stable X bits ${c.stable_bits.map(b => `X${b.bit}=${b.value}`).join(", ")}` : ""}</p>)}
           <details><summary>Analysis files</summary><ul>{report.artifacts.map(a =>

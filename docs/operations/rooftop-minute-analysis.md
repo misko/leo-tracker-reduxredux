@@ -23,7 +23,15 @@ On each acquired clock the analyzer randomly assigns all nominal frame opportuni
 
 The dashed line on the frequency plot is a separate descriptive estimate fitted to all available training preambles after validation. Colored points show predictions for each excluded fold. The existing ID and X payload analyses use the corrected accepted frames and keep their own consistency and control checks.
 
-## Random-frame X and Y motion
+## Standard all-64 position and velocity fit
+
+Every new verified 60 MS/s minute window publishes a velocity-prior index. Each clock with at least 24 usable frames covering both position fields gets an X and a Y fit. Both use the same 17-carrier measurements and frame assignments as the upper-27 comparison below. Bit 63 is the MSB and bit 0 is the LSB. Coarse position bits anchor the midpoint. The velocity search weights fraction bits by their cell width, expected motion over the burst and spatial search resolution. A frozen global historical prior supplies component speeds within ±8 km/s. Its date range and source hashes are in the index.
+
+The default plot shows agreement with the held RF signs and marks supported and changing positions across three randomized four-fold splits. The velocity plot shows the twelve fitted slopes and the two comparison estimates. The reported speed is the median of the four primary slopes. The exploratory quality flag checks the range of all twelve slopes (≤1,000 m/s), agreement with a second local refinement (≤250 m/s), and positive held evidence over both zero and reversed motion. Supported bits and slopes can be available even when a complete coordinate word is unresolved. Z is outside the scope of this fit.
+
+Open **Minute bursts**, select a scan, and use **Plot** to switch between bit agreement and velocity. **Analysis files** links to `velocity-prior.json` and the per-clock `clock-NN-velocity-prior.json`, including fold assignments, per-bit evidence, per-frame signed observations, held predictions and stricter agreement between fit methods. Every scan publishes both plot types, with the acquisition or coverage reason shown when a fit is unavailable. The two aggregate study figures are linked under **Reference plots from the 12-hour rooftop study**.
+
+## Upper-27 random-frame X and Y comparison
 
 For each acquired frame clock, the decoder compares a fixed Earth-centered, Earth-fixed coordinate with a coordinate moving at constant velocity during the 200 ms window. It fits X and Y separately from the measured phase evidence. Each eligible frame belongs to one of four balanced random sets. For each set the decoder fits on the other three and scores predictions against the frame measurements in the excluded set. The fit uses bits 63–37. Bits 36–29 show how the model predicts positions below the fitted range. The same frames and four signal placements are used for the fixed, moving, and independent constant-bit predictors.
 

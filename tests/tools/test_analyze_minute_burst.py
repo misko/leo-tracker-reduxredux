@@ -110,6 +110,16 @@ def test_no_clock_publication_is_atomic_repeatable_and_verified(tmp_path, monkey
     assert xy_index["schema"] == "leo.rooftop-xy-motion/v1"
     assert xy_index["manifest_sha256"] == source["manifest_sha256"] and xy_index["clocks"] == []
     assert (output / "xy-motion.png").read_bytes().startswith(b"\x89PNG")
+    prior = json.loads((output / "velocity-prior.json").read_bytes())
+    assert result["velocity_prior"] == dict(
+        method=worker.velocity_prior.METHOD,
+        status="no_clock",
+        measured_clocks=0,
+        supported_by_clock=[],
+    )
+    assert prior["manifest_sha256"] == source["manifest_sha256"] and prior["clocks"] == []
+    for key in ("bits_png", "folds_png"):
+        assert (output / prior[key]).read_bytes().startswith(b"\x89PNG")
     fit = next(a for a in result["artifacts"] if a["name"] == "random-linear-fits.png")
     assert fit["kind"] == "png" and fit["label"] == "Random-frame and full-window frequency fits"
     assert (output / fit["name"]).read_bytes().startswith(b"\x89PNG")
@@ -185,6 +195,35 @@ def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(worker.xy_motion, "analyze", motion)
+
+    def prior(data, legacy):
+        if legacy["status"] != "analyzed":
+            return {**legacy, "clean_frames": 1}
+        return dict(
+            status="analyzed",
+            clean_frames=36,
+            eligible_frames=36,
+            axes={
+                axis: dict(
+                    consensus_supported_bits=len(bits),
+                    consensus_changing_bits=1,
+                    primary_exact_64=0,
+                    velocity_mps=2345,
+                    quality={"passes": True},
+                    consensus_indices={"supported": bits},
+                    reproducible_indices={"supported": bits[1:], "changing": []},
+                    target_soft=[[0.1] * 64],
+                )
+                for axis, bits in (("X", [34, 36, 42]), ("Y", [54, 62]))
+            },
+        )
+
+    def plots(staging, source, number, result):
+        for name in ("bits", "folds"):
+            (staging / f"clock-{number:02d}-velocity-{name}.png").write_bytes(b"plot")
+
+    monkeypatch.setattr(worker.velocity_prior, "analyze", prior)
+    monkeypatch.setattr(worker, "render_velocity_prior", plots)
     record = worker.analyze(
         tmp_path,
         tmp_path,
@@ -221,6 +260,18 @@ def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
     assert not (tmp_path / "xy-motion.png").exists()
     detail = json.loads((tmp_path / index["clocks"][0]["json"]).read_bytes())
     assert detail["axes"]["Y"]["per_bit"]["moving"]["score"] == [0.25] * 35
+    prior_index = json.loads((tmp_path / "velocity-prior.json").read_bytes())
+    assert record["velocity_prior"]["supported_by_clock"] == [dict(clock=1, x=3, y=2)]
+    assert prior_index["method"] == worker.velocity_prior.METHOD
+    for entry in prior_index["clocks"]:
+        raw = json.loads((tmp_path / entry["json"]).read_bytes())
+        assert raw["clock"] == entry["clock"] and raw["schema"] == worker.velocity_prior.SCHEMA
+        assert raw["manifest_sha256"] == prior_index["manifest_sha256"]
+        assert {entry["bits_png"], entry["folds_png"]} <= {a["name"] for a in record["artifacts"]}
+    short, abstention = [c["velocity_prior"] for c in record["clocks"]]
+    assert short["axes"]["X"]["lower_supported_bits"] == 2
+    assert short["axes"]["X"]["reproducible_bits"] == 2 and "target_soft" not in short["axes"]["X"]
+    assert abstention["status"] == "insufficient_frames" and not abstention["axes"]
 
 
 def test_csv_bit_signs_and_matched_ranks_use_the_same_order(tmp_path):
@@ -252,6 +303,13 @@ def test_worker_staging_contains_grid_source_and_scientific_modules():
     assert "reports/2026_11_29_rooftop_motion_fit/grid.cc" in files
     assert "tools/rooftop_burst_replay/channel_reference.py" in files
     assert "tools/rooftop_burst_replay/xy_motion.py" in files
+    for name in (
+        "velocity_prior.py",
+        "velocity_plots.py",
+        "velocity_scores.cc",
+        "velocity_marginals.json",
+    ):
+        assert f"tools/rooftop_burst_replay/{name}" in files
     assert all((worker.ROOT / p).is_file() and not Path(p).is_absolute() for p in files)
 
 

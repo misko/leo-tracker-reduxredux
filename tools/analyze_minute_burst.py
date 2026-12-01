@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish ID, X, and random-frame X/Y motion results for one verified rooftop window."""
+"""Publish timing, ID and held-out position-bit and velocity fits for a verified rooftop window."""
 
 import argparse
 import hashlib
@@ -22,6 +22,7 @@ from tools.rooftop_burst_replay import (  # noqa: E402
     minute_quality,
     stable_x,
     sync,
+    velocity_prior,
     xy_motion,
 )
 from tools.rooftop_burst_replay.payload import FractionalFields, fields, wide  # noqa: E402
@@ -30,6 +31,7 @@ from tools.rooftop_burst_replay.render import (  # noqa: E402
     render_sync,
     render_xy_motion,
 )
+from tools.rooftop_burst_replay.velocity_plots import render_velocity_prior  # noqa: E402
 
 XY_METHOD = "random-frame-xy-motion-v1"
 
@@ -70,11 +72,13 @@ LABELS = {
     "fits.json": "X motion fits and held-quarter controls",
     "xy-motion.png": "X and Y bit agreement on randomly held-out frames",
     "xy-motion.json": "Random-frame X and Y motion analysis",
+    "velocity-bits.png": "All 64 X and Y bits · held RF support",
+    "velocity-folds.png": "X and Y velocity · random folds and quality checks",
+    "velocity-prior.json": "All-64 position bits and velocity fit",
 }
 
 
-def publish_xy_clock(staging, source, number, data):
-    result = xy_motion.analyze(Path(source["path"]).name, number, data)
+def publish_xy_clock(staging, source, number, result):
     stem = f"clock-{number:02d}-xy-motion"
     write(
         staging / f"{stem}.json",
@@ -105,6 +109,92 @@ def publish_xy_clock(staging, source, number, data):
     return compact
 
 
+def publish_velocity_clock(staging, source, number, data, legacy):
+    result = velocity_prior.analyze(data, legacy)
+    write(
+        staging / f"clock-{number:02d}-velocity-prior.json",
+        {
+            **result,
+            "schema": velocity_prior.SCHEMA,
+            "method": velocity_prior.METHOD,
+            "clock": number,
+            "manifest_sha256": source["manifest_sha256"],
+        },
+    )
+    render_velocity_prior(staging, source, number, result)
+    compact = {
+        k: result[k] for k in ("status", "clean_frames", "eligible_frames", "reason") if k in result
+    }
+    compact["axes"] = {
+        axis: {
+            **{
+                key: values[key]
+                for key in (
+                    "consensus_supported_bits",
+                    "consensus_changing_bits",
+                    "primary_exact_64",
+                    "velocity_mps",
+                    "quality",
+                )
+            },
+            "lower_supported_bits": sum(b < 37 for b in values["consensus_indices"]["supported"]),
+            "reproducible_bits": len(values["reproducible_indices"]["supported"]),
+            "reproducible_changing_bits": len(values["reproducible_indices"]["changing"]),
+        }
+        for axis, values in result["axes"].items()
+    }
+    return compact
+
+
+def publish_velocity_index(staging, source, clocks):
+    measured = [c for c in clocks if c["velocity_prior"]["status"] == "analyzed"]
+    summary = dict(
+        method=velocity_prior.METHOD,
+        status="measured" if measured else "insufficient_data" if clocks else "no_clock",
+        measured_clocks=len(measured),
+        supported_by_clock=[
+            dict(
+                clock=c["clock"],
+                **{
+                    axis.lower(): values["consensus_supported_bits"]
+                    for axis, values in c["velocity_prior"]["axes"].items()
+                },
+            )
+            for c in measured
+        ],
+    )
+    if not clocks:
+        render_velocity_prior(staging, source, None, None)
+    entries = []
+    for c in clocks:
+        prefix = f"clock-{c['clock']:02d}-velocity"
+        entries.append(
+            dict(
+                clock=c["clock"],
+                status=c["velocity_prior"]["status"],
+                json=f"{prefix}-prior.json",
+                bits_png=f"{prefix}-bits.png",
+                folds_png=f"{prefix}-folds.png",
+            )
+        )
+    write(
+        staging / "velocity-prior.json",
+        {
+            "schema": "leo.rooftop-velocity-prior/v1",
+            "manifest_sha256": source["manifest_sha256"],
+            **summary,
+            "prior": velocity_prior.prior_metadata(),
+            "clocks": entries,
+            **(
+                {"bits_png": "velocity-bits.png", "folds_png": "velocity-folds.png"}
+                if not clocks
+                else {}
+            ),
+        },
+    )
+    return summary
+
+
 def analyze(burst, staging, pairs, source, receipt, gain_metrics):
     iq = pairs[:, 0].astype("float32") + 1j * pairs[:, 1].astype("float32")
     measured = sync.recover(iq, source, diagnostics=True)
@@ -122,7 +212,9 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
             ident = minute_fields.number_decision(narrow, track)
             id_reads.append(ident)
             clock = minute_fields.track_products(staging, n, track, data, ident)
-            clock["xy_motion"] = publish_xy_clock(staging, source, n, data)
+            legacy = xy_motion.analyze(Path(source["path"]).name, n, data)
+            clock["xy_motion"] = publish_xy_clock(staging, source, n, legacy)
+            clock["velocity_prior"] = publish_velocity_clock(staging, source, n, data, legacy)
             clocks.append(clock)
             observations[str(n)] = data["times"][data["eligible"]], data["evidence"]
     stable = (
@@ -182,6 +274,7 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
             ],
         },
     )
+    velocity_summary = publish_velocity_index(staging, source, clocks)
     artifacts = []
     for path in sorted(staging.iterdir()):
         suffix = path.name.split("-", 2)[2] if path.name.startswith("clock-") else path.name
@@ -190,7 +283,8 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
                 name=path.name,
                 label=(
                     f"Clock {int(path.name.split('-')[1])} · {LABELS[suffix]}"
-                    if path.name.startswith("clock-") and suffix.startswith("xy-motion.")
+                    if path.name.startswith("clock-")
+                    and suffix.startswith(("xy-motion.", "velocity-"))
                     else LABELS[suffix]
                 ),
                 kind=path.suffix[1:],
@@ -211,6 +305,7 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
         confirmed_ids=sorted({c["confirmed_id"] for c in clocks if c["confirmed_id"] is not None}),
         stable_x_bits=sum(len(c["stable_bits"]) for c in clocks),
         xy_motion=xy_summary,
+        velocity_prior=velocity_summary,
         clocks=clocks,
         artifacts=artifacts,
     )
@@ -272,6 +367,8 @@ def run(burst, output):
 
 def runtime_files():
     paths = {Path(__file__).resolve(), ROOT / "reports/2026_11_29_rooftop_motion_fit/grid.cc"}
+    module_dir = Path(velocity_prior.__file__).parent
+    paths.update(module_dir / name for name in ("velocity_scores.cc", "velocity_marginals.json"))
     for module in tuple(sys.modules.values()):
         file = getattr(module, "__file__", None)
         if file:

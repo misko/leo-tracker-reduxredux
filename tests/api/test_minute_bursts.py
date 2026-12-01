@@ -135,8 +135,19 @@ def test_motion_history_preserves_clock_identity_and_only_serves_registered_outp
         measured_clocks=1,
         supported_by_clock=[dict(clock=2, x=26, y=0)],
     )
+    prior = {
+        **motion,
+        "method": "all64-velocity-prior-v1",
+        "supported_by_clock": [dict(clock=2, x=30, y=4)],
+    }
     assets = []
-    for filename, data in [("clock-02-xy-motion.png", b"PNG"), ("clock-02-xy-motion.json", b"{}")]:
+    for filename, data in [
+        ("clock-02-xy-motion.png", b"PNG"),
+        ("clock-02-xy-motion.json", b"{}"),
+        ("clock-02-velocity-bits.png", b"bits"),
+        ("clock-02-velocity-folds.png", b"folds"),
+        ("clock-02-velocity-prior.json", b"{}"),
+    ]:
         sha = save(tmp_path, f"{root}/{filename}", data)
         assets.append(
             dict(name=filename, kind=filename.split(".")[-1], byte_count=len(data), sha256=sha)
@@ -146,11 +157,16 @@ def test_motion_history_preserves_clock_identity_and_only_serves_registered_outp
         status="analyzed",
         artifacts=assets,
         xy_motion=motion,
+        velocity_prior=prior,
         clocks=[dict(clock=2, xy_motion={"status": "analyzed"})],
     )
     save(tmp_path, root + "/summary.json", summary)
     item = http.get(base).json()["items"][0]
     assert item["xy_motion"] == motion and "clocks" not in item
+    assert item["velocity_prior"] == prior
+    for stem in ("bits", "folds"):
+        response = http.get(f"{base}/{ID}/artifacts/clock-02-velocity-{stem}.png")
+        assert response.headers["content-type"] == "image/png" and response.content == stem.encode()
     assert http.get(f"{base}/{ID}").json()["report"]["clocks"] == summary["clocks"]
     assert (
         http.get(f"{base}/{ID}/artifacts/clock-02-xy-motion.png").headers["content-type"]

@@ -19,6 +19,7 @@ _SUMMARY_KEYS = (
     "confirmed_ids",
     "stable_x_bits",
     "xy_motion",
+    "velocity_prior",
 )
 
 

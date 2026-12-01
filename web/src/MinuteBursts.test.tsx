@@ -11,6 +11,49 @@ const recording={samples_per_rx:12_000_000,iq_bytes:48_000_000,actual_if_hz:1_32
   gain_mode:"manual",science_files:["frame-0000.ci16"],witness_file:"frame-0008.ci16"};
 afterEach(()=>{cleanup(); vi.unstubAllGlobals(); window.history.replaceState({},"","/");});
 
+it("opens the measured clock's all-64 PNG and exposes its fit checks, folds and study plots",async()=>{
+  const summary={status:"measured",supported_by_clock:[{clock:2,x:27,y:26}]};
+  const x={consensus_supported_bits:27,consensus_changing_bits:7,primary_exact_64:0,
+    lower_supported_bits:3,reproducible_bits:15,velocity_mps:4750,
+    quality:{passes:true,fold_span_mps:20,estimator_difference_mps:15}};
+  const y={...x,consensus_supported_bits:26,velocity_mps:-5093.75,quality:{...x.quality,passes:false}};
+  const clocks=[{...report.clocks[0],velocity_prior:{status:"insufficient_frames",reason:"Only 9 clean frames."}},
+    {...report.clocks[0],clock:2,confirmed_id:30070,velocity_prior:{status:"analyzed",clean_frames:132,axes:{X:x,Y:y}}}];
+  const plots=["clock-01-velocity-bits","clock-02-velocity-bits","clock-02-velocity-folds"].map(name=>
+    ({name:name+".png",label:name,kind:"png"}));
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
+    ? {items:[{...row,clock_count:2,velocity_prior:summary}]} : {...row,report:{
+      velocity_prior:summary,clocks,artifacts:[...report.artifacts,...plots]},recording}})));
+  render(<MinuteBursts/>);
+  expect(await screen.findByRole("heading",{name:"All-64 X/Y motion"})).toBeInTheDocument();
+  expect(screen.getByText("Only 9 clean frames.")).toBeInTheDocument();
+  expect(screen.getByText("C2 · 27 / 26")).toBeInTheDocument();
+  const table=within(screen.getByRole("table",{name:"All-64 position-bit and velocity results"}));
+  expect(within(table.getByRole("row",{name:/Velocity quality checks/})).getByText("Failed")).toBeInTheDocument();
+  expect(within(table.getByRole("row",{name:/Supported lower bits/})).getAllByText("3")).toHaveLength(2);
+  expect(within(table.getByRole("row",{name:/reproduced by both/})).getAllByText("15")).toHaveLength(2);
+  expect(screen.getByRole("img",{name:"clock-02-velocity-bits"})).toHaveAttribute("src",base+"/"+id+"/artifacts/"+plots[1].name);
+  fireEvent.change(screen.getByLabelText("Plot"),{target:{value:plots[2].name}});
+  expect(screen.getByRole("img",{name:"clock-02-velocity-folds"})).toHaveAttribute("src",base+"/"+id+"/artifacts/"+plots[2].name);
+  fireEvent.click(screen.getByText(/Reference plots from the 12-hour rooftop study/));
+  expect(screen.getByRole("link",{name:/for 25 identified clocks/})).toHaveAttribute("href","/reports/rooftop-velocity-prior/velocity-refinement.png");
+  expect(screen.getByRole("link",{name:/across 298 clocks/})).toHaveAttribute("href","/reports/rooftop-velocity-prior/held-bit-support.png");
+});
+
+it("renders velocity availability and both image links for a new no-clock scan",async()=>{
+  const summary={status:"no_clock",supported_by_clock:[]};
+  const plots=["velocity-bits","velocity-folds"].map(name=>({name:name+".png",label:name,kind:"png"}));
+  const empty={...row,status:"no_clock",velocity_prior:summary};
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
+    ? {items:[empty]} : {...empty,recording,report:{clocks:[],artifacts:plots,velocity_prior:summary}}})));
+  render(<MinuteBursts/>);
+  expect(await screen.findByText(/No frame clock passed acquisition/)).toBeInTheDocument();
+  expect(screen.queryByRole("table",{name:"All-64 position-bit and velocity results"})).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Plot")).toHaveValue(plots[0].name);
+  fireEvent.change(screen.getByLabelText("Plot"),{target:{value:plots[1].name}});
+  expect(screen.getByRole("img",{name:"velocity-folds"})).toHaveAttribute("src",base+"/"+id+"/artifacts/"+plots[1].name);
+});
+
 it("opens the published random-frame frequency PNG and keeps the synchronization plot available",async()=>{
   const fit={name:"random-linear-fits.png",label:"Random-frame and full-window frequency fits",kind:"png"};
   const withFits={...report,artifacts:[...report.artifacts,fit]};
