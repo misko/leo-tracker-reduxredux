@@ -52,11 +52,13 @@ def broad_windows(soft, time, fold, masks, ones):
     return results
 
 
-def experimental(soft, time, fold, slot, base_mask, base_ones, *, ledger04=None):
+def experimental(soft, time, fold, slot, base_mask, base_ones, *, ledger04=None, prediction=None):
     """Score broad windows and the FS04 motion diagnostic on aligned, native dual-readout IQ."""
     return dict(
         broad_windows=broad_windows(soft, time, fold, base_mask, base_ones),
-        moving_pairs=motion.evaluate(soft, time, fold, slot, base_mask, base_ones),
+        moving_pairs=motion.evaluate(
+            soft, time, fold, slot, base_mask, base_ones, prediction=prediction
+        ),
     )
 
 

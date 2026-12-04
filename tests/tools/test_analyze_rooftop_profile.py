@@ -204,6 +204,13 @@ def test_full_second_diagnostics_receive_verified_iq_and_clock_inputs(tmp_path, 
         recording, out, samples, source, stats, second_diagnostics=True, release05=True
     )
     assert result["status"] == "no_clock" and (out / "velocity-diagnostics.json").exists()
+    offsets = json.loads((out / "xyz-offset-witnesses.json").read_bytes())
+    assert offsets == dict(
+        schema="leo.rooftop-xyz-offset-witnesses/v1",
+        recording=recording.name,
+        nominal_directory_bytes=24,
+        clocks=[],
+    )
 
 
 def test_staged_minute_worker_contains_offline_profile_reader_and_verifier_entrypoint():
@@ -225,6 +232,7 @@ def test_staged_minute_worker_contains_offline_profile_reader_and_verifier_entry
         "tools/rooftop_burst_replay/fullsamp03.py",
         "tools/rooftop_burst_replay/fullsamp04.py",
         "tools/rooftop_burst_replay/fullsamp05.py",
+        "tools/rooftop_burst_replay/offset_witness.py",
         "tools/rooftop_burst_replay/fs05_diagnostics.py",
         "tools/rooftop_burst_replay/fullsamp04_calibration.json",
         "tools/rooftop_burst_replay/fullsamp04_confidence.py",

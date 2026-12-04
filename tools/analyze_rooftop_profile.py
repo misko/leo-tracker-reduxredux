@@ -136,6 +136,7 @@ def promote_second_clock(
     *,
     observation_sink=None,
     fusion_clocks=None,
+    offset_clocks=None,
     z_metrics=None,
 ):
     """Add paired timing and payload evidence to a completed FULLSAMP03 clock."""
@@ -192,7 +193,14 @@ def promote_second_clock(
     if fusion_clocks is not None:
         fusion_clocks.append(
             fullsamp05.analyze(
-                burst.name, number, observations, expanded, ledger04, z_metrics, source
+                burst.name,
+                number,
+                observations,
+                expanded,
+                ledger04,
+                z_metrics,
+                source,
+                offset_clocks=offset_clocks,
             )
         )
     starts = [
@@ -270,6 +278,7 @@ def analyze_view(
     )
     phase_reference = {}
     fusion_clocks = [] if release05 else None
+    offset_clocks = [] if release05 else None
     id_view = source["tuning"] == "id"
     if tracks:
         reader = FractionalFields(iq, samples, source, burst, receipt=stats)
@@ -393,6 +402,7 @@ def analyze_view(
                     result,
                     observation_sink=observation_sink,
                     fusion_clocks=fusion_clocks,
+                    offset_clocks=offset_clocks,
                     z_metrics=metrics,
                 )
                 clocks[-1] = clock04
@@ -464,6 +474,15 @@ def analyze_view(
         recovery_report.write(output / "fullsamp04.json", evidence04)
         fullsamp04_plots.render(output, evidence04)
     if release05:
+        recovery_report.write(
+            output / "xyz-offset-witnesses.json",
+            dict(
+                schema="leo.rooftop-xyz-offset-witnesses/v1",
+                recording=burst.name,
+                nominal_directory_bytes=24,
+                clocks=offset_clocks,
+            ),
+        )
         fusion = dict(
             schema="leo.rooftop-fullsamp05/v1",
             algorithm_name=algorithm,

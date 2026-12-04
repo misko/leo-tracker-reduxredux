@@ -7,6 +7,7 @@ import {MinuteDonorContext, type DonorContext} from "./MinuteDonorContext";
 import {MinuteFullsamp, type FullsampSummary} from "./MinuteFullsamp";
 import {fullDuration, MinuteProfile, xyzTuning, type Profile} from "./MinuteProfile";
 import {MinuteBitSupport, type ZBitMasks} from "./MinuteBitSupport";
+import {MinuteByteOffsets, type ByteOffsets} from "./MinuteByteOffsets";
 import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
@@ -56,6 +57,7 @@ type Clock = MotionClock & VelocityClock & {accepted_frames: number; eligible_fr
   stable_bits: {bit: number; value: number}[]};
 type Detail = Row & {
   z_bit_masks?: ZBitMasks;
+  xyz_byte_offsets?: ByteOffsets;
   donor_context?: DonorContext;
   capture_state?: {attempts?: number; rejected_overflows?: number; gain_before_db?: number | null; gain_after_db?: number | null};
   report: {artifacts: Artifact[]; clocks: Clock[]; xy_motion?: MotionSummary; velocity_prior?: VelocitySummary; recovery?: RecoverySummary; fullsamp?: FullsampSummary} | null;
@@ -246,6 +248,7 @@ export function MinuteBursts() {
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
           <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
+          {detail.xyz_byte_offsets && <MinuteByteOffsets offsets={detail.xyz_byte_offsets}/>}
           {detail.profile && <MinuteProfile profile={detail.profile}/>}
           {report.fullsamp && <MinuteFullsamp result={report.fullsamp}/>}
           {report.recovery && <MinuteRecovery recovery={report.recovery} actualIf={detail.recording?.actual_if_hz}

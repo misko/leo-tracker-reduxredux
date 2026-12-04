@@ -1144,6 +1144,9 @@ def test_second_xyz_projected_with_one_science_view_and_excluded_witness(tmp_pat
         save(tmp_path, f"{rpt}/sha256.json", seal)
         detail = http.get(url).json()
         assert detail["profile"]["algorithm_name"] == "FULLSAMP05"
+        assert detail["xyz_byte_offsets"]["accepted_clock_frames"] == 0
+        assert detail["xyz_byte_offsets"]["nominal_axis_start_bytes"] == {"X": 31, "Y": 39, "Z": 47}
+        assert "held_marker_candidates" not in detail["xyz_byte_offsets"]
         metadata = {a["name"]: a["label"] for a in detail["report"]["artifacts"]}
         assert "FULLSAMP04 vs FULLSAMP05" in metadata["fullsamp-comparison.png"]
         for path, label in fs05_assets.items():
@@ -1189,7 +1192,9 @@ def test_second_xyz_projected_with_one_science_view_and_excluded_witness(tmp_pat
             seal[path] = save(tmp_path, f"{rpt}/{path}", content)
         seal["summary.json"] = save(tmp_path, f"{rpt}/summary.json", doc)
         save(tmp_path, f"{rpt}/sha256.json", seal)
-        projected_clock = http.get(url).json()["profile"]["views"]["full"]["clocks"][0]
+        detail = http.get(url).json()
+        assert detail["xyz_byte_offsets"]["marker_supported_frames"] is None
+        projected_clock = detail["profile"]["views"]["full"]["clocks"][0]
         assert projected_clock["upper_sign_estimates"] == estimates
         estimates["X"]["strict_added"] = estimates["X"]["added"] + 1
         seal["summary.json"] = save(tmp_path, f"{rpt}/summary.json", doc)

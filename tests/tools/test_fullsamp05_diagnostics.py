@@ -9,6 +9,27 @@ from tools.rooftop_burst_replay import fs05_diagnostics_motion as motion
 from tools.rooftop_burst_replay import fs05_diagnostics_sources as sources
 from tools.rooftop_burst_replay import fullsamp05
 
+
+def test_shared_layout_forecast_preserves_motion_results_and_skips_second_fit(monkeypatch):
+    n = 24
+    soft = np.ones((n, 2, 4, 192))
+    slots = np.arange(n)
+    time = slots / 100.0
+    folds = slots % 4
+    mask = np.zeros((n, 3), dtype=np.uint64)
+    prediction = np.ones((n, 4, 3, 64), dtype=np.int8)
+    calls = []
+
+    def forecast(*args):
+        calls.append(1)
+        return prediction
+
+    monkeypatch.setattr(motion, "held_forecast", forecast)
+    original = motion.evaluate(soft, time, folds, slots, mask, mask)
+    assert original["status"] == "scored"
+    assert motion.evaluate(soft, time, folds, slots, mask, mask, prediction=prediction) == original
+    assert len(calls) == 1
+
 SOURCE = dict(
     channel=2, center_hz=1_342_343_750, rf_bandwidth_hz=56_000_000, sample_rate_hz=60_000_000
 )

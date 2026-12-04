@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from . import fullsamp04, motion_candidate
+from . import fs05_diagnostics_motion, fullsamp04, motion_candidate, offset_witness
 from . import fullsamp05_windows as windows
 
 ALGORITHM = "FULLSAMP05"
@@ -106,7 +106,7 @@ def summarize(base_mask, base_ones, native, core, strict, available):
     return axes
 
 
-def analyze(recording, number, observations, track, ledger04, z04, source):
+def analyze(recording, number, observations, track, ledger04, z04, source, *, offset_clocks=None):
     """Analyze one native clock at fixed D24 without combining observations between clocks."""
     from . import fs05_diagnostics
 
@@ -145,6 +145,15 @@ def analyze(recording, number, observations, track, ledger04, z04, source):
     core, strict = windows.proposals(soft, time, fold)
     available = np.isfinite(soft).all((1, 2)).reshape(len(slot), 3, 64)
     base_mask, base_ones = reference_words(accepted, counters, ledger04, z04)
+    prediction = None
+    if offset_clocks is not None:
+        if offset_witness.can_score(soft, fold):
+            primary = np.ascontiguousarray(soft[:, 0].reshape(len(slot), 4, 3, 64), dtype=float)
+            prediction = fs05_diagnostics_motion.held_forecast(time, fold, primary)
+        witness = offset_witness.evaluate(
+            soft, time, fold, slot, counters[native], forecast=prediction
+        )
+        offset_clocks.append(dict(clock=number, **witness))
     return dict(
         schema="leo.rooftop-fullsamp05-window-clock/v1",
         algorithm_name=ALGORITHM,
@@ -164,6 +173,13 @@ def analyze(recording, number, observations, track, ledger04, z04, source):
         time_s=time.tolist(),
         axes=summarize(base_mask, base_ones, native, core, strict, available),
         experimental=fs05_diagnostics.experimental(
-            soft, time, fold, slot, base_mask[native], base_ones[native], ledger04=ledger04
+            soft,
+            time,
+            fold,
+            slot,
+            base_mask[native],
+            base_ones[native],
+            ledger04=ledger04,
+            prediction=prediction,
         ),
     )

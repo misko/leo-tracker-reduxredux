@@ -41,7 +41,7 @@ def _staged_z(position, speed, acceleration, time, measured, held):
     return velocity_prior.signs(state[0] + (state[1] * t + 0.5 * state[2] * t**2))
 
 
-def _forecast(time, folds, primary):
+def held_forecast(time, folds, primary):
     """Refit independently on each placement. Omit the selected fold at every stage."""
     centered = np.ascontiguousarray(time - 0.5)
     xy, _ = motion_candidate.fit_geometry(
@@ -120,7 +120,7 @@ def score(slot, folds, prediction, soft, masks, ones):
     return stats
 
 
-def evaluate(soft, time, folds, slot, masks, ones):
+def evaluate(soft, time, folds, slot, masks, ones, *, prediction=None):
     raw = soft.reshape(len(time), 2, 4, 3, 64)
     clean = np.isfinite(raw).all(axis=(1, 2, 3, 4))
     labels = folds[clean]
@@ -135,7 +135,12 @@ def evaluate(soft, time, folds, slot, masks, ones):
     if clean.sum() < 24 or min(result["fold_counts"]) < 2:
         return result
     raw = raw[clean]
-    prediction = _forecast(time[clean], labels, np.ascontiguousarray(raw[:, 0], dtype=float))
+    if prediction is None:
+        prediction = held_forecast(
+            time[clean], labels, np.ascontiguousarray(raw[:, 0], dtype=float)
+        )
+    else:
+        prediction = prediction[clean]
     stats = score(slot[clean], labels, prediction, raw, masks[clean], ones[clean])
     result.update(
         status="scored",

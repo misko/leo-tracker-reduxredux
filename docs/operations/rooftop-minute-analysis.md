@@ -21,6 +21,14 @@ The fusion step fills missing upper coordinate signs on each clock separately. T
 
 The matched release evaluation covered 936 one-second recordings on FS04. Its candidate scorecard counts additional frame–bit readings by axis, clock and recording and includes the comparison on known coordinates. [FS04 scorecard](../../web/public/reports/fullsamp-fs04/candidate-scorecard.csv) · [FS04 distributions](../../web/public/reports/fullsamp-fs04/distributions.png) · [FS04 gain by bit](../../web/public/reports/fullsamp-fs04/gains-by-bit.png)
 
+### Tracking XYZ byte offsets
+
+The scan detail shows the decoder’s nominal D24 address alongside the evidence from individual frame slots on each clock. Byte zero is the start of the first Code 5 directory. For a directory of D bytes, X starts at byte D+7, Y at D+15 and Z at D+23, each at bit 4 with bits numbered from zero. Each coordinate occupies 64 bits. For example, D24 gives start bytes 31, 39 and 47; D40 gives 47, 55 and 63.
+
+The direct-record table counts frames passing the record-marker gate for a unique directory. A separate table counts conditional alternate addresses. It nominates a directory on one carrier parity and checks known marker signs on the other parity, using both native phase readers and three control placements. Frames with conflicting parity assignments abstain. Counts are per clock and frame slot. An unresolved frame has unknown directory length; a zero-byte shift requires evidence for D24.
+
+The alternate-address test evaluates frames with a complete nominal XYZ carrier aperture and enough observations across four random folds. Its candidate lengths are D20, D32, D36 and D40. D20’s held marker sites fall outside the nominal XYZ carriers used by this test. D24 is the reference. The field estimates continue to use D24. New scans include `full/xyz-offset-witnesses.json`, which records eligibility, physical counters, parity, matching sign counts and control outcomes. Earlier FULLSAMP05 scans expose the direct-marker evidence already in their seals.
+
 ## Replaying an archived scan
 
 Run the staged worker with the same science environment and verified host-side profile tools as the station service. Supply a new report directory outside the recording. The analyzer verifies an existing sealed report before reusing it.

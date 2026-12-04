@@ -8,7 +8,7 @@ from pathlib import Path
 
 from leo.contracts.rooftop_donor import repeated_pair, score
 from leo.contracts.starlink_frequency import channel_from_id_if, second_xyz_tuning
-from leo.storage import minute_layout_ids, minute_profiles
+from leo.storage import minute_layout_ids, minute_offsets, minute_profiles
 from leo.storage.errors import PathConfinementError
 from leo.storage.uri import confined_path
 
@@ -281,7 +281,7 @@ class MinuteBurstStore:
             return quality
         return {key: quality[key] for key in public}
 
-    def _entry(self, burst: str, *, detail: bool):
+    def _entry(self, burst: str, *, detail: bool, offset_detail: bool = False):
         if not re.fullmatch(BURST_ID, burst):
             raise FileNotFoundError(burst)
         state = self._json("states", burst + ".json")
@@ -387,16 +387,24 @@ class MinuteBurstStore:
         if is_profile:
             if not receipt:
                 raise ValueError("Profile comparison lacks a verified capture")
+            seal = self._json("reports", burst, "sha256.json") or {}
             result.update(
                 minute_profiles.project(
                     report,
                     report_bytes,
                     receipt,
                     self._file("recordings", burst, "verified.json").read_bytes(),
-                    self._json("reports", burst, "sha256.json") or {},
+                    seal,
                     detail=detail,
                 )
             )
+            if offset_detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
+                result["xyz_byte_offsets"] = minute_offsets.sealed_projection(
+                    burst,
+                    report["views"]["full"]["clocks"],
+                    seal,
+                    lambda filename: self._file("reports", burst, "full", filename).read_bytes(),
+                )
         elif report:
             result["quality"] = self._quality(burst, report, detail)
         if detail:
@@ -754,7 +762,7 @@ class MinuteBurstStore:
         )
 
     def detail(self, burst: str):
-        item = self._entry(burst, detail=True)
+        item = self._entry(burst, detail=True, offset_detail=True)
         if "profile" in item:
             item["z_bit_masks"] = minute_profiles.z_bit_masks(
                 item,

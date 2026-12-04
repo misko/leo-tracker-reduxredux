@@ -154,13 +154,20 @@ it.each(["measured","no_clock"])("opens all six FULLSAMP05 diagnostics on a %s s
     ["peers","Overlapping clocks"],["layout","Record layout and band"],["assignment","Frame-start assignment"]];
   const images=[...plots.map(([part,label])=>({name:`full--fullsamp05-${part}.png`,label,kind:"png"})),
     {name:"full--signal-visibility.png",label:"Signal visibility",kind:"png"}];
+  const xyz_byte_offsets={status:"available",reference_directory_bytes:24,
+    nominal_axis_start_bytes:{X:31,Y:39,Z:47},field_start_bit_in_byte:4,
+    accepted_clock_frames:clocks.length*2,marker_supported_frames:0,unresolved_frames:clocks.length*2,layouts:[],
+    clocks:clocks.map(c=>({clock:c.clock,status:"available",accepted_frames:2,marker_supported_frames:0,
+      unresolved_frames:2,frames:[],layouts:[]}))};
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
-    ? {items:[{...row,profile}]} : {...row,profile,report:{artifacts:images,clocks:[]}}})));
+    ? {items:[{...row,profile}]} : {...row,profile,xyz_byte_offsets,report:{artifacts:images,clocks:[]}}})));
   render(<MinuteBursts/>);
   const group=within(await screen.findByRole("group",{name:"Capture diagnostics"}));
   const initial=status === "no_clock" ? "Signal visibility" : "Upper-sign fusion";
   expect(group.getByRole("button",{name:initial})).toHaveAttribute("aria-pressed","true");
   expect(screen.getByRole("heading",{name:"FULLSAMP04 → FULLSAMP05 · matched 1 s clocks"})).toBeVisible();
+  expect(screen.getByRole("region",{name:"XYZ byte offsets"})).toHaveTextContent(
+    status === "measured" ? "0 of 2 accepted clock frames" : "No frame clock was acquired.");
   if(status === "measured"){
     const estimates=within(screen.getByRole("table",{name:"XYZ frame-bit counts"}));
     for(const axis of ["X","Y","Z"]) expect(estimates.getByRole("row",{name:`1 ${axis} 40 10 50 4`})).toBeVisible();
