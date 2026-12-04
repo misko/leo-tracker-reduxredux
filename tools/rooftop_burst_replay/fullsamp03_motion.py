@@ -165,7 +165,7 @@ def staged_forecast(position, velocity, acceleration, axis, train_time, soft, he
     )
 
 
-def fit(data, recording_name, clock, channel, *, return_held_votes=False):
+def fit(data, recording_name, clock, channel, *, return_held_votes=False, pregate=None):
     """Fit each randomized training complement and return independently RF-corroborated signs."""
     slots = data["slot"]
     folds = data["folds"]
@@ -235,12 +235,10 @@ def fit(data, recording_name, clock, channel, *, return_held_votes=False):
             for k in ("supported_indices", "changing_indices")
         }
         pred = votes[ai, :, :, 0]
-        valid = (
-            (pred == pred[0]).all(axis=0)
-            & (pred[0] * common[:, ai, 0] > 0)
-            & (pred[0] * joint[:, ai, 0] > 0)
-            & np.isin(np.arange(64), shared["supported_indices"])
-        )
+        permit = (pred == pred[0]).all(axis=0) & np.isin(np.arange(64), shared["supported_indices"])
+        if pregate is not None:
+            pregate.setdefault("trajectory", {})[a] = np.where(permit, pred[0], 0)
+        valid = permit & (pred[0] * common[:, ai, 0] > 0) & (pred[0] * joint[:, ai, 0] > 0)
         axes[a] = dict(
             **shared,
             decisions=np.where(valid, pred[0], 0),

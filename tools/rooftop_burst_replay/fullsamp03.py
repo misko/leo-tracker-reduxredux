@@ -48,7 +48,9 @@ def axis_result(physical, additions, inputs, axis_index, local_velocity):
     return summary, ledger
 
 
-def analyze(baseline, reference_summary, data, observations, local_velocities, channel):
+def analyze(
+    baseline, reference_summary, data, observations, local_velocities, channel, *, pregate=None
+):
     """Apply the promoted initial RF gates on exactly the baseline's random frame partitions."""
     summary = {**reference_summary, "axes": {}}
     ledger = dict(
@@ -80,7 +82,11 @@ def analyze(baseline, reference_summary, data, observations, local_velocities, c
     ledger["periodic_screen"] = dict(
         train_slots=inputs["slot"][train].tolist(), held_slots=inputs["slot"][held].tolist()
     )
-    physical = fullsamp03_motion.fit(inputs, baseline["burst"], baseline["clock"], channel)
+    audit = {}
+    if pregate is not None:
+        pregate.update(native_slot=inputs["slot"], native_folds=inputs["folds"], periodic={})
+        audit["pregate"] = pregate
+    physical = fullsamp03_motion.fit(inputs, baseline["burst"], baseline["clock"], channel, **audit)
     additions = periodic_fallback.recover(
         inputs["slot"],
         inputs["folds"],
@@ -89,6 +95,7 @@ def analyze(baseline, reference_summary, data, observations, local_velocities, c
         inputs["following_common"],
         inputs["following_joint"],
         {a: row["supported_indices"] for a, row in physical["axes"].items()},
+        **({"pregate": pregate["periodic"]} if pregate is not None else {}),
     )
     ledger["marker_folds"] = physical["marker_folds"]
     for i, a in enumerate("XY"):

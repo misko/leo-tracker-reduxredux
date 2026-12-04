@@ -33,7 +33,7 @@ def receiver_folds(recording, relative_counter8):
     return _millisecond_folds(recording)[ms]
 
 
-def fit_scope(soft, fold):
+def fit_scope(soft, fold, *, held_soft=None):
     """Select signs on three folds; a held frame must corroborate its sign on both phase readers."""
     if soft.ndim != 4 or soft.shape[1:3] != (2, 4) or fold.shape != (len(soft),):
         raise ValueError("Expected four placements on both phase readers and physical frame folds")
@@ -41,6 +41,11 @@ def fit_scope(soft, fold):
     observed = np.where(finite[:, None, None], soft, 0).astype(np.float64, copy=False)
     sums = np.stack([observed[fold == k].sum(0) for k in range(4)])
     counts = np.stack([finite[fold == k].sum(0) for k in range(4)])
+    if held_soft is not None:
+        if held_soft.shape != soft.shape:
+            raise ValueError("Held readout and nominal training grid differ")
+        finite = np.isfinite(held_soft).all((1, 2))
+        observed = np.where(finite[:, None, None], held_soft, 0)
     out = np.zeros((len(soft), 4, soft.shape[-1]), np.int8)
     for held in range(4):
         test = fold == held
@@ -73,7 +78,7 @@ def edges(width_ms, overlap=50):
     return [(s / 4000, (s + width) / 4000) for s in sorted({*range(0, end + 1, hop), end})]
 
 
-def proposals(soft, time, fold):
+def proposals(soft, time, fold, *, held_soft=None):
     """Return cumulative and strict raw signs on XYZ bits 48:64, target and all three controls."""
     time, fold = np.asarray(time), np.asarray(fold)
     if (
@@ -84,13 +89,23 @@ def proposals(soft, time, fold):
     ):
         raise ValueError("Expected one-second D24 XYZ measurements on four random physical folds")
     high = soft.reshape(len(time), 2, 4, 3, 64)[..., 48:].reshape(len(time), 2, 4, 48)
-    full = fit_scope(high, fold)
+    held_options = {}
+    if held_soft is not None:
+        if held_soft.shape != soft.shape:
+            raise ValueError("Held observations must share the nominal physical frame grid")
+        held_options["held_soft"] = held_soft.reshape(len(time), 2, 4, 3, 64)[..., 48:].reshape(
+            len(time), 2, 4, 48
+        )
+    full = fit_scope(high, fold, **held_options)
     cache = {}
 
     def scope(lo, hi):
         if (lo, hi) not in cache:
             rows = np.flatnonzero((lo <= time) & (time < hi))
-            votes = fit_scope(high[rows], fold[rows]) if len(rows) > MIN_TRAIN else None
+            votes = None
+            if len(rows) > MIN_TRAIN:
+                options = {key: value[rows] for key, value in held_options.items()}
+                votes = fit_scope(high[rows], fold[rows], **options)
             cache[lo, hi] = rows, votes
         return cache[lo, hi]
 

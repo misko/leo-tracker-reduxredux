@@ -2,7 +2,15 @@
 
 import numpy as np
 
-from . import fs05_diagnostics_motion, fullsamp04, motion_candidate, offset_witness
+from . import (
+    fs05_diagnostics_motion,
+    fullsamp04,
+    fullsamp05_payload,
+    motion_candidate,
+    offset_measurements,
+    offset_witness,
+    xyz_decision_audit,
+)
 from . import fullsamp05_windows as windows
 
 ALGORITHM = "FULLSAMP05"
@@ -106,7 +114,20 @@ def summarize(base_mask, base_ones, native, core, strict, available):
     return axes
 
 
-def analyze(recording, number, observations, track, ledger04, z04, source, *, offset_clocks=None):
+def analyze(
+    recording,
+    number,
+    observations,
+    track,
+    ledger04,
+    z04,
+    source,
+    *,
+    offset_clocks=None,
+    decision_clocks=None,
+    pregate=None,
+    reader=None,
+):
     """Analyze one native clock at fixed D24 without combining observations between clocks."""
     from . import fs05_diagnostics
 
@@ -146,14 +167,48 @@ def analyze(recording, number, observations, track, ledger04, z04, source, *, of
     available = np.isfinite(soft).all((1, 2)).reshape(len(slot), 3, 64)
     base_mask, base_ones = reference_words(accepted, counters, ledger04, z04)
     prediction = None
-    if offset_clocks is not None:
+    axes = summarize(base_mask, base_ones, native, core, strict, available)
+    if offset_clocks is not None or decision_clocks is not None:
+        address = {} if decision_clocks is not None else None
         if offset_witness.can_score(soft, fold):
             primary = np.ascontiguousarray(soft[:, 0].reshape(len(slot), 4, 3, 64), dtype=float)
             prediction = fs05_diagnostics_motion.held_forecast(time, fold, primary)
         witness = offset_witness.evaluate(
-            soft, time, fold, slot, counters[native], forecast=prediction
+            soft, time, fold, slot, counters[native], forecast=prediction, audit=address
         )
-        offset_clocks.append(dict(clock=number, **witness))
+        if offset_clocks is not None:
+            offset_clocks.append(dict(clock=number, **witness))
+        if decision_clocks is not None:
+            measurements, alternates = offset_measurements.collect(
+                recording, number, reader, track, observations, address
+            )
+            payload = fullsamp05_payload.score(
+                pregate,
+                slot,
+                counters[native],
+                soft,
+                time,
+                fold,
+                core,
+                base_mask[native],
+                base_ones[native],
+                z04,
+                address,
+                alternates,
+                all_base_mask=base_mask,
+            )
+            decision_clocks.append(
+                xyz_decision_audit.clock(
+                    number,
+                    source,
+                    track,
+                    axes,
+                    witness,
+                    address,
+                    measurements,
+                    payload,
+                )
+            )
     return dict(
         schema="leo.rooftop-fullsamp05-window-clock/v1",
         algorithm_name=ALGORITHM,
@@ -171,7 +226,7 @@ def analyze(recording, number, observations, track, ledger04, z04, source, *, of
         slot=slot.tolist(),
         folds=fold.tolist(),
         time_s=time.tolist(),
-        axes=summarize(base_mask, base_ones, native, core, strict, available),
+        axes=axes,
         experimental=fs05_diagnostics.experimental(
             soft,
             time,

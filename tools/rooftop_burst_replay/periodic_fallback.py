@@ -156,7 +156,7 @@ def _screen(method, grid, bits, obs, soft, train, held):
     return accepted
 
 
-def _held_signs(method, grid, accepted, obs, soft, groups):
+def _held_signs(method, grid, accepted, obs, soft, groups, *, pregate=None):
     bits = list(accepted)
     forecast = np.empty((len(groups), len(soft), 5, len(bits)), dtype=np.int8)
     for split, labels in enumerate(groups):
@@ -183,10 +183,22 @@ def _held_signs(method, grid, accepted, obs, soft, groups):
         confirmed = (y == y[0]).all(axis=0) & (y[0, :, None] * obs[:, :, 0, bit] > 0).all(axis=1)
         if confirmed.any():
             results[bit] = np.where(confirmed, y[0], 0).astype(np.int8)
+            if pregate is not None:
+                pregate[bit] = np.where((y == y[0]).all(axis=0), y[0], 0)
     return results
 
 
-def recover(slots, folds, common, joint, following_common, following_joint, physical_indices):
+def recover(
+    slots,
+    folds,
+    common,
+    joint,
+    following_common,
+    following_joint,
+    physical_indices,
+    *,
+    pregate=None,
+):
     """Fill positions outside the physical support mask using FS02's initial acceptance rule.
 
     Each input row is one physical slot. The original two phase readouts carry
@@ -230,7 +242,8 @@ def recover(slots, folds, common, joint, following_common, following_joint, phys
             accepted = _screen(method, grid, bits, obs, soft, train, held)
             if not accepted:
                 continue
-            signs = _held_signs(method, grid, accepted, obs, soft, groups)
+            audit = {} if pregate is None else {"pregate": pregate.setdefault((axis, method), {})}
+            signs = _held_signs(method, grid, accepted, obs, soft, groups, **audit)
             for bit, values in signs.items():
                 evidence = {method: accepted[bit]}
                 previous = result[axis].get(bit)

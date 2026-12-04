@@ -37,6 +37,7 @@ from tools.rooftop_burst_replay import (  # noqa: E402
     sync,
     velocity_prior,
     xy_motion,
+    xyz_decision_audit,
 )
 from tools.rooftop_burst_replay.payload import FractionalFields, wide  # noqa: E402
 
@@ -137,6 +138,8 @@ def promote_second_clock(
     observation_sink=None,
     fusion_clocks=None,
     offset_clocks=None,
+    decision_clocks=None,
+    pregate=None,
     z_metrics=None,
 ):
     """Add paired timing and payload evidence to a completed FULLSAMP03 clock."""
@@ -152,6 +155,8 @@ def promote_second_clock(
         stable = fullsamp04.z_folds(
             burst.name, number, previous_z, observations["slot"], len(added)
         )
+        if pregate is not None:
+            pregate.update(z_folds=stable, z_slot=observations["slot"])
         z_metrics = profile_coordinates.measure(
             reader, expanded, data, observations, source, number, fold_labels=stable
         )
@@ -171,6 +176,7 @@ def promote_second_clock(
         burst.name,
         number,
         midpoint_s=source["duration_s"] / 2,
+        pregate=pregate,
     )
     audit["clock"] = number
     audit["direct_signs_artifact"] = f"{stem}-direct-signs.json"
@@ -201,6 +207,9 @@ def promote_second_clock(
                 z_metrics,
                 source,
                 offset_clocks=offset_clocks,
+                decision_clocks=decision_clocks,
+                pregate=pregate,
+                reader=reader,
             )
         )
     starts = [
@@ -279,6 +288,7 @@ def analyze_view(
     phase_reference = {}
     fusion_clocks = [] if release05 else None
     offset_clocks = [] if release05 else None
+    decision_clocks = [] if release05 else None
     id_view = source["tuning"] == "id"
     if tracks:
         reader = FractionalFields(iq, samples, source, burst, receipt=stats)
@@ -375,8 +385,26 @@ def analyze_view(
         )
         if promoted:
             original = clocks[-1]
+            pregate = {} if release05 else None
+            if pregate is not None:
+                z_slot = observations["slot"]
+                pregate.update(
+                    z_slot=z_slot,
+                    z_folds=np.array(
+                        [
+                            xy_motion.frame_folds(burst.name, number, z_slot, seed)
+                            for seed in xy_motion.SEEDS
+                        ]
+                    ),
+                )
             primary, ledger = fullsamp03.analyze(
-                result, original["motion"], data, observations, local_velocities, source["channel"]
+                result,
+                original["motion"],
+                data,
+                observations,
+                local_velocities,
+                source["channel"],
+                pregate=pregate,
             )
             artifact = f"{stem}-fullsamp03-motion.json"
             recovery_report.write(output / artifact, ledger)
@@ -403,6 +431,8 @@ def analyze_view(
                     observation_sink=observation_sink,
                     fusion_clocks=fusion_clocks,
                     offset_clocks=offset_clocks,
+                    decision_clocks=decision_clocks,
+                    pregate=pregate,
                     z_metrics=metrics,
                 )
                 clocks[-1] = clock04
@@ -474,6 +504,7 @@ def analyze_view(
         recovery_report.write(output / "fullsamp04.json", evidence04)
         fullsamp04_plots.render(output, evidence04)
     if release05:
+        xyz_decision_audit.publish(output, burst.name, decision_clocks)
         recovery_report.write(
             output / "xyz-offset-witnesses.json",
             dict(

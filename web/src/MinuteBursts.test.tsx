@@ -142,7 +142,7 @@ it.each([["xyz",1342343748,56,"Reference XYZ"], ["xyz_direct",1341810376,56,"Dir
   }
 );
 
-it.each(["measured","no_clock"])("opens all six FULLSAMP05 diagnostics on a %s scan", async status => {
+it.each(["measured","no_clock"])("opens FULLSAMP05 diagnostics and the optional decision audit on a %s scan", async status => {
   const counts={baseline:40,added:10,promoted:50,strict_added:4};
   const clocks=status === "measured" ? [{clock:1,accepted_frames:2,identity:{id_bits:0,id_word:null},
     z_signs:0,same_frame_xyz:0,motion:{axes:{}},upper_sign_estimates:{X:counts,Y:counts,Z:counts}}] : [];
@@ -153,14 +153,19 @@ it.each(["measured","no_clock"])("opens all six FULLSAMP05 diagnostics on a %s s
   const plots=[["fusion","Upper-sign fusion"],["motion","Motion signs"],["windows","Window sizes and overlap"],
     ["peers","Overlapping clocks"],["layout","Record layout and band"],["assignment","Frame-start assignment"]];
   const images=[...plots.map(([part,label])=>({name:`full--fullsamp05-${part}.png`,label,kind:"png"})),
+    {name:"full--xyz-decision-audit.png",label:"XYZ decision audit",kind:"png"},
     {name:"full--signal-visibility.png",label:"Signal visibility",kind:"png"}];
   const xyz_byte_offsets={status:"available",reference_directory_bytes:24,
     nominal_axis_start_bytes:{X:31,Y:39,Z:47},field_start_bit_in_byte:4,
     accepted_clock_frames:clocks.length*2,marker_supported_frames:0,unresolved_frames:clocks.length*2,layouts:[],
     clocks:clocks.map(c=>({clock:c.clock,status:"available",accepted_frames:2,marker_supported_frames:0,
       unresolved_frames:2,frames:[],layouts:[]}))};
+  const zero={baseline:0,added:0,shadow_added:0,conflicts:0,shadow_conflicts:0};
+  const xyz_decision_audit={status:"available",summary:{status:clocks.length?"no_supported_alternate":"no_clock",
+    opportunities:2*clocks.length,accepted_frames:2*clocks.length,eligible_frames:0,supported_frames:0,
+    fill_frames:0,clocks:clocks.length,directories:[],axes:{X:zero,Y:zero,Z:zero}}};
   vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
-    ? {items:[{...row,profile}]} : {...row,profile,xyz_byte_offsets,report:{artifacts:images,clocks:[]}}})));
+    ? {items:[{...row,profile}]} : {...row,profile,xyz_byte_offsets,xyz_decision_audit,report:{artifacts:images,clocks:[]}}})));
   render(<MinuteBursts/>);
   const group=within(await screen.findByRole("group",{name:"Capture diagnostics"}));
   const initial=status === "no_clock" ? "Signal visibility" : "Upper-sign fusion";
@@ -168,6 +173,8 @@ it.each(["measured","no_clock"])("opens all six FULLSAMP05 diagnostics on a %s s
   expect(screen.getByRole("heading",{name:"FULLSAMP04 → FULLSAMP05 · matched 1 s clocks"})).toBeVisible();
   expect(screen.getByRole("region",{name:"XYZ byte offsets"})).toHaveTextContent(
     status === "measured" ? "0 of 2 accepted clock frames" : "No frame clock was acquired.");
+  expect(screen.getByRole("region",{name:"Alternate XYZ readout"})).toHaveTextContent(
+    status === "measured" ? "No alternate address passed" : "no frames to test");
   if(status === "measured"){
     const estimates=within(screen.getByRole("table",{name:"XYZ frame-bit counts"}));
     for(const axis of ["X","Y","Z"]) expect(estimates.getByRole("row",{name:`1 ${axis} 40 10 50 4`})).toBeVisible();

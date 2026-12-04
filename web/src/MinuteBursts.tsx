@@ -8,10 +8,12 @@ import {MinuteFullsamp, type FullsampSummary} from "./MinuteFullsamp";
 import {fullDuration, MinuteProfile, xyzTuning, type Profile} from "./MinuteProfile";
 import {MinuteBitSupport, type ZBitMasks} from "./MinuteBitSupport";
 import {MinuteByteOffsets, type ByteOffsets} from "./MinuteByteOffsets";
+import {MinuteDecisionAudit, type DecisionAudit} from "./MinuteDecisionAudit";
 import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
 const diagnosticPlots = [
+  ["full--xyz-decision-audit.png", "XYZ decision audit"],
   ["full--fullsamp05-fusion.png", "Upper-sign fusion"],
   ["full--fullsamp05-motion.png", "Motion signs"],
   ["full--fullsamp05-windows.png", "Window sizes and overlap"],
@@ -58,6 +60,7 @@ type Clock = MotionClock & VelocityClock & {accepted_frames: number; eligible_fr
 type Detail = Row & {
   z_bit_masks?: ZBitMasks;
   xyz_byte_offsets?: ByteOffsets;
+  xyz_decision_audit?: DecisionAudit;
   donor_context?: DonorContext;
   capture_state?: {attempts?: number; rejected_overflows?: number; gain_before_db?: number | null; gain_after_db?: number | null};
   report: {artifacts: Artifact[]; clocks: Clock[]; xy_motion?: MotionSummary; velocity_prior?: VelocitySummary; recovery?: RecoverySummary; fullsamp?: FullsampSummary} | null;
@@ -248,6 +251,8 @@ export function MinuteBursts() {
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
           <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
+          {detail.xyz_decision_audit && <MinuteDecisionAudit audit={detail.xyz_decision_audit}
+            artifactBase={`${prefix}/artifacts`} artifacts={report.artifacts}/>}
           {detail.xyz_byte_offsets && <MinuteByteOffsets offsets={detail.xyz_byte_offsets}/>}
           {detail.profile && <MinuteProfile profile={detail.profile}/>}
           {report.fullsamp && <MinuteFullsamp result={report.fullsamp}/>}

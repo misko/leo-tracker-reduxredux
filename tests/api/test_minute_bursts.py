@@ -1147,12 +1147,45 @@ def test_second_xyz_projected_with_one_science_view_and_excluded_witness(tmp_pat
         assert detail["xyz_byte_offsets"]["accepted_clock_frames"] == 0
         assert detail["xyz_byte_offsets"]["nominal_axis_start_bytes"] == {"X": 31, "Y": 39, "Z": 47}
         assert "held_marker_candidates" not in detail["xyz_byte_offsets"]
+        assert "xyz_decision_audit" not in detail
         metadata = {a["name"]: a["label"] for a in detail["report"]["artifacts"]}
         assert "FULLSAMP04 vs FULLSAMP05" in metadata["fullsamp-comparison.png"]
         for path, label in fs05_assets.items():
             alias = path.replace("/", "--")
             assert metadata[alias] == label
             assert http.get(f"{url}/artifacts/{alias}").content == path.encode()
+        counts = dict(baseline=0, added=0, shadow_added=0, conflicts=0, shadow_conflicts=0)
+        audit = dict(
+            schema="leo.rooftop-xyz-decision-audit/v1",
+            recording=ID,
+            algorithm_name="FULLSAMP05",
+            nominal_directory_bytes=24,
+            clocks=[],
+            summary=dict(
+                status="no_clock",
+                clocks=0,
+                opportunities=0,
+                accepted_frames=0,
+                eligible_frames=0,
+                supported_frames=0,
+                fill_frames=0,
+                axes={a: counts for a in "XYZ"},
+                directories=[],
+            ),
+        )
+        for path, blob in (
+            ("full/xyz-decision-audit.json", audit),
+            ("full/xyz-decision-audit.png", b"decision plot"),
+        ):
+            seal[path] = save(tmp_path, f"{rpt}/{path}", blob)
+        save(tmp_path, f"{rpt}/sha256.json", seal)
+        assert http.get(url).json()["xyz_decision_audit"] == dict(
+            status="available", summary=audit["summary"]
+        )
+        assert http.get(url + "/artifacts/full--xyz-decision-audit.png").content == b"decision plot"
+        assert http.get(url + "/artifacts/full--xyz-decision-audit.json").json() == audit
+        save(tmp_path, f"{rpt}/full/xyz-decision-audit.json", dict(audit, recording="other"))
+        assert http.get(url).json()["xyz_decision_audit"] == dict(status="unavailable")
         estimates = {
             a: dict(baseline=30, promoted=30 + gain, added=gain, strict_added=gain // 2)
             for a, gain in zip("XYZ", (12, 8, 2), strict=True)

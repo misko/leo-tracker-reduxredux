@@ -8,7 +8,7 @@ from pathlib import Path
 
 from leo.contracts.rooftop_donor import repeated_pair, score
 from leo.contracts.starlink_frequency import channel_from_id_if, second_xyz_tuning
-from leo.storage import minute_layout_ids, minute_offsets, minute_profiles
+from leo.storage import minute_decision_audit, minute_layout_ids, minute_offsets, minute_profiles
 from leo.storage.errors import PathConfinementError
 from leo.storage.uri import confined_path
 
@@ -399,12 +399,18 @@ class MinuteBurstStore:
                 )
             )
             if offset_detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
+                clocks = report["views"]["full"]["clocks"]
+
+                def read(filename):
+                    return self._file("reports", burst, "full", filename).read_bytes()
+
                 result["xyz_byte_offsets"] = minute_offsets.sealed_projection(
-                    burst,
-                    report["views"]["full"]["clocks"],
-                    seal,
-                    lambda filename: self._file("reports", burst, "full", filename).read_bytes(),
+                    burst, clocks, seal, read
                 )
+                if "full/" + minute_decision_audit.FILENAME in seal:
+                    result["xyz_decision_audit"] = minute_decision_audit.sealed_projection(
+                        burst, clocks, seal, read
+                    )
         elif report:
             result["quality"] = self._quality(burst, report, detail)
         if detail:

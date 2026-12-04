@@ -205,6 +205,10 @@ def test_full_second_diagnostics_receive_verified_iq_and_clock_inputs(tmp_path, 
     )
     assert result["status"] == "no_clock" and (out / "velocity-diagnostics.json").exists()
     offsets = json.loads((out / "xyz-offset-witnesses.json").read_bytes())
+    audit = json.loads((out / "xyz-decision-audit.json").read_bytes())
+    assert audit["summary"]["status"] == "no_clock"
+    assert audit["summary"]["axes"]["X"]["added"] == 0
+    assert audit["clocks"] == [] and (out / "xyz-decision-audit.png").is_file()
     assert offsets == dict(
         schema="leo.rooftop-xyz-offset-witnesses/v1",
         recording=recording.name,
@@ -233,6 +237,9 @@ def test_staged_minute_worker_contains_offline_profile_reader_and_verifier_entry
         "tools/rooftop_burst_replay/fullsamp04.py",
         "tools/rooftop_burst_replay/fullsamp05.py",
         "tools/rooftop_burst_replay/offset_witness.py",
+        "tools/rooftop_burst_replay/offset_measurements.py",
+        "tools/rooftop_burst_replay/fullsamp05_payload.py",
+        "tools/rooftop_burst_replay/xyz_decision_audit.py",
         "tools/rooftop_burst_replay/fs05_diagnostics.py",
         "tools/rooftop_burst_replay/fullsamp04_calibration.json",
         "tools/rooftop_burst_replay/fullsamp04_confidence.py",

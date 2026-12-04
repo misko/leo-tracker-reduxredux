@@ -43,7 +43,7 @@ def _posterior(values, marker, prediction):
     return softmax(np.concatenate([ll, np.zeros_like(ll[..., :1])], axis=-1), axis=-1)
 
 
-def target_choices(soft, folds, prediction):
+def target_choices(soft, folds, prediction, *, posteriors=None):
     """Apply one target-trained fit from the other three random folds at all four placements."""
     raw = np.tanh(np.asarray(soft).mean(axis=1))
     choices = np.full((len(folds), 2), LAYOUT, dtype=int)
@@ -61,6 +61,8 @@ def target_choices(soft, folds, prediction):
             fitted = np.broadcast_to(coeff, (held.sum(), 192)).copy()
             fitted[:, CHANGING] = 0.45 * prediction[held][:, CHANGING]
             post = _posterior(values[held], marker[held], fitted[:, None])
+            if posteriors is not None:
+                posteriors[held, 1 - bank] = post
             best = LENGTHS[post.argmax(axis=-1)]
             good = np.isin(best, ALTERNATES) & (post.max(axis=-1) >= 0.70)
             selected = good[:, 0] & ~good[:, 1:].any(axis=1)
@@ -68,7 +70,7 @@ def target_choices(soft, folds, prediction):
     return choices
 
 
-def held_markers(soft, choices):
+def held_markers(soft, choices, *, evidence=None):
     """Check every guard-visible held marker on both readers, including matched wrong placements."""
     count = np.zeros(choices.shape, dtype=int)
     agree = np.zeros((*choices.shape, 4), dtype=bool)
@@ -81,6 +83,18 @@ def held_markers(soft, choices):
         right = (values < 0) == markers.KNOWN[bits].astype(bool)
         both = (right & (values != 0)).all(axis=1)
         count[:, parity] = visible.sum(-1)
+        if evidence is not None:
+            # Each mask uses the original record-relative marker index. A tied zero
+            # never matches either sign. Intersect visibility across both readers and
+            # all four placements exactly as the production decision does.
+            bit_weight = np.left_shift(np.int64(1), bits)
+            matches = right & (values != 0) & visible[:, None, None]
+            evidence.append(
+                (
+                    visible @ bit_weight,
+                    matches.astype(np.int64) @ bit_weight,
+                )
+            )
         agree[:, parity] = (
             (both | ~visible[:, None]).all(-1)
             & (count[:, parity, None] >= 4)
@@ -98,7 +112,70 @@ def can_score(soft, folds):
     )
 
 
-def evaluate(soft, time_s, folds, slots, counters8, *, forecast=None):
+def _audit_scores(soft, posteriors, choices, passes, frames):
+    alternate_indices = np.flatnonzero(np.isin(LENGTHS, ALTERNATES))
+    target = posteriors[:, :, 0]
+    candidate_indices = alternate_indices[target[..., alternate_indices].argmax(axis=-1)]
+    candidates = LENGTHS[candidate_indices]
+    evidence = []
+    held_markers(soft, candidates, evidence=evidence)
+    ranking = np.argsort(-posteriors, axis=-1, kind="stable")
+    nominal_index = int(np.flatnonzero(LENGTHS == LAYOUT)[0])
+    for i, row in enumerate(frames):
+        for parity in range(2):
+            visible, matches = evidence[parity]
+            rank = ranking[i, parity]
+            scores = posteriors[i, parity]
+            pair = scores[np.arange(4)[:, None], rank[:, :2]]
+            directory = int(choices[i, parity])
+            winner = LENGTHS[rank[:, 0]]
+            strong = np.isin(winner, ALTERNATES) & (pair[:, 0] >= 0.70)
+            masks = matches[i].tolist()
+            matched = [int(a & b).bit_count() for a, b in zip(*masks, strict=True)]
+            count = int(visible[i]).bit_count()
+            if not strong[0]:
+                reason = (
+                    "alternate_below_threshold"
+                    if winner[0] in ALTERNATES
+                    else "target_prefers_other_layout"
+                )
+            elif strong[1:].any():
+                reason = "nomination_control_veto"
+            elif count < 4:
+                reason = "insufficient_held_markers"
+            elif matched[0] < count:
+                reason = "held_marker_mismatch"
+            elif count in matched[1:]:
+                reason = "held_marker_control_veto"
+            else:
+                reason = "witnessed"
+            row["banks"].append(
+                dict(
+                    held_parity=parity,
+                    nominating_parity=1 - parity,
+                    directory_bytes=directory,
+                    witnessed=bool(passes[i, parity]),
+                    candidate_bytes=int(candidates[i, parity]),
+                    reason=reason,
+                    best_bytes=winner.tolist(),
+                    best_score=pair[:, 0].tolist(),
+                    runner_up_bytes=LENGTHS[rank[:, 1]].tolist(),
+                    runner_up_score=pair[:, 1].tolist(),
+                    no_layout_score=scores[:, -1].tolist(),
+                    nominal_score=scores[:, nominal_index].tolist(),
+                    candidate_score=scores[:, candidate_indices[i, parity]].tolist(),
+                    marker_visible_mask=hex(int(visible[i])),
+                    marker_visible=count,
+                    marker_reader_match_masks=[[hex(bits) for bits in reader] for reader in masks],
+                    marker_matched=matched,
+                    marker_disagreed=[count - m for m in matched],
+                )
+            )
+        row["witnessed_directories"] = sorted(set(choices[i, passes[i]].tolist()))
+        row["conflicting_witnesses"] = len(row["witnessed_directories"]) > 1
+
+
+def evaluate(soft, time_s, folds, slots, counters8, *, forecast=None, audit=None):
     """Track FS04 protected alternate-address witnesses without changing the D24 payload readout."""
     soft = np.asarray(soft)
     time_s, folds, slots, counters8 = map(np.asarray, (time_s, folds, slots, counters8))
@@ -114,6 +191,25 @@ def evaluate(soft, time_s, folds, slots, counters8, *, forecast=None):
             "Expected two native readers, four placements and unique physical frame slots"
         )
     fold_counts = np.bincount(folds.astype(int), minlength=4)
+    if audit is not None:
+        audit.update(
+            placements=list(PLACEMENTS),
+            readers=["joint-129", "sss-17"],
+            candidate_rule="highest target alternate even when not nominated",
+            no_layout_bytes=0,
+            nominal_bytes=LAYOUT,
+            marker_mask_index=(
+                "hex integer in original known record marker index (LSB 0); "
+                "only markers on the nominal 192-carrier aperture participate"
+            ),
+            marker_offsets=markers.MARKERS.tolist(),
+            marker_known_ones=markers.KNOWN[markers.MARKERS].astype(int).tolist(),
+            status="insufficient_frames",
+            frames=[
+                dict(slot=int(s), counter8=int(c), fold=int(f), banks=[])
+                for s, c, f in zip(slots, counters8, folds, strict=True)
+            ],
+        )
     result = dict(
         method="fs04-opposite-bank-held-marker-v1",
         status="insufficient_frames",
@@ -130,6 +226,8 @@ def evaluate(soft, time_s, folds, slots, counters8, *, forecast=None):
     if n < 24 or fold_counts.min() < 3:
         return result
     if not np.isfinite(soft).all():
+        if audit is not None:
+            audit["status"] = "incomplete_nominal_aperture"
         return dict(result, status="incomplete_nominal_aperture")
     if forecast is None:
         joint = soft.reshape(n, 2, 4, 3, 64)[:, 0]
@@ -139,8 +237,12 @@ def evaluate(soft, time_s, folds, slots, counters8, *, forecast=None):
         raise ValueError(
             "Expected matched random-held forecasts for all three axes and four placements"
         )
-    choices = target_choices(soft, folds, forecast[:, 0].reshape(n, 192))
+    posteriors = np.empty((n, 2, 4, len(LENGTHS))) if audit is not None else None
+    choices = target_choices(soft, folds, forecast[:, 0].reshape(n, 192), posteriors=posteriors)
     count, matching, passes = held_markers(soft, choices)
+    if audit is not None:
+        _audit_scores(soft, posteriors, choices, passes, audit["frames"])
+        audit["status"] = "scored"
     nominated = choices != LAYOUT
     testable = nominated & (count >= 4)
     by_directory = {}

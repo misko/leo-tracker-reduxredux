@@ -29,6 +29,16 @@ The direct-record table counts frames passing the record-marker gate for a uniqu
 
 The alternate-address test evaluates frames with a complete nominal XYZ carrier aperture and enough observations across four random folds. Its candidate lengths are D20, D32, D36 and D40. D20’s held marker sites fall outside the nominal XYZ carriers used by this test. D24 is the reference. The field estimates continue to use D24. New scans include `full/xyz-offset-witnesses.json`, which records eligibility, physical counters, parity, matching sign counts and control outcomes. Earlier FULLSAMP05 scans expose the direct-marker evidence already in their seals.
 
+### Reading alternate-address evidence
+
+The **Alternate XYZ** diagnostics follow clock slots through timing acquisition, payload aperture, directory testing, independent marker agreement and X/Y fills. A fill is one previously blank bit on one frame. A bit already seen elsewhere on the same clock can add a reading. The summary separately counts bit indices first observed on a clock and those that gained fills in two or more random receiver folds.
+
+The reference stream uses D24. For each supported alternate, one carrier parity nominates the directory and the other checks its markers. Only that second parity contributes fills. Two incompatible directory claims on the same frame withhold fills. The partial-aperture experiment can use a complete X field when some Y carriers lie outside the guard. Its count includes the standard fills, and the plot shows the increment. Z remains available for diagnostic comparisons.
+
+Download `full/xyz-decision-audit.json` for scan totals and the list of per-clock files. In each clock file, join `opportunities`, `address.frames`, `measurements.frames` and `payload.frames` by slot within that recording and clock. Physical counters are expressed in eighths of one ADC sample. Each field mask uses bit 0 for the LSB and bit 63 for the MSB. A signed pair contains the supported-bit mask and the subset favoring one. A blank mask and a supported zero have different meanings.
+
+The clock files retain rejected directory hypotheses, wrong-placement scores, modeled carrier coverage, signs allowed by the motion and periodic fits, and observed gains, conflicts and hypothetical losses. Signed projections from both phase readers and four placements are saved for every witnessed slot and a deterministic sample of up to four rejected and four ordinary slots on each clock. The per-slot SINR proxy compares the preamble projection with two displaced-time controls. It is undefined when the target has no excess projection. The displaced measurements and random folds let later replays test a proposed change against the same data.
+
 ## Replaying an archived scan
 
 Run the staged worker with the same science environment and verified host-side profile tools as the station service. Supply a new report directory outside the recording. The analyzer verifies an existing sealed report before reusing it.

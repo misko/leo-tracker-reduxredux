@@ -41,6 +41,14 @@ def _preamble_metrics(target_sum, control_sum, count):
     )
 
 
+def slot_quality(slot):
+    target, controls = slot.get("target"), slot["controls"]
+    if not target or not {"time_342us", "time_620us"}.issubset(controls):
+        return _preamble_metrics(0, 0, 0)
+    background = (_fraction(controls["time_342us"]) + _fraction(controls["time_620us"])) / 2
+    return _preamble_metrics(_fraction(target), background, 1)
+
+
 def quality(receipt, measured):
     """Combine exact ADC statistics and folded, control-paired preamble projections.
 

@@ -138,7 +138,9 @@ def direct(observations, joint, common):
     return result
 
 
-def extend(summary, fit, reference, observations, new, recording, number, *, midpoint_s=0.5):
+def extend(
+    summary, fit, reference, observations, new, recording, number, *, midpoint_s=0.5, pregate=None
+):
     """Keep every native mask and add only RF-corroborated forecasts on new physical slots."""
     joint, common = fields(observations)
     diagnostics = direct(observations, joint, common)
@@ -159,6 +161,8 @@ def extend(summary, fit, reference, observations, new, recording, number, *, mid
     shape = (2, len(slots), 64)
     test = np.zeros(shape, bool)
     votes = np.zeros(shape, dtype=np.int8)
+    if pregate is not None:
+        pregate.update(expanded_slot=slots, expanded_folds=folds, new_slot=slots[added])
     if fitted and (not np.array_equal(slots[shared], old_slots) or np.any(added & shared)):
         raise ValueError("FULLSAMP04 failed to retain a native trajectory frame")
     quality_ok = (
@@ -178,6 +182,17 @@ def extend(summary, fit, reference, observations, new, recording, number, *, mid
             states, base_times, base_folds, base_joint, centered, folds, j[:, 0]
         )
         rule = rules(recording)
+        if pregate is not None:
+            pregate["expanded_calibration"] = dict(
+                states=states,
+                base_times=base_times,
+                base_folds=base_folds,
+                base_joint=base_joint,
+                centered=centered,
+                folds=folds,
+                rule=rule,
+                eligible=np.zeros(shape, bool),
+            )
         for a, axis in enumerate("XY"):
             v = np.array(
                 [confidence.signs(states[a, s, labels], centered) for s, labels in enumerate(folds)]
@@ -187,13 +202,13 @@ def extend(summary, fit, reference, observations, new, recording, number, *, mid
             supported = np.isin(confidence.BITS, fit["axes"][axis]["physical_supported_indices"])
             classes = 3 * unanimous + quality[a, :, None] + 1
             gate = confidence.control_gate(a, fit, incoming, shared, folds, centered)
-            test[a] = (
-                added[:, None]
-                & unanimous
-                & supported
-                & rule[a][classes, np.arange(64)]
-                & gate[:, 0]
-            )
+            eligible = added[:, None] & unanimous & supported & gate[:, 0]
+            test[a] = eligible & rule[a][classes, np.arange(64)]
+            if pregate is not None:
+                pregate["expanded_calibration"]["eligible"][a] = eligible
+    if pregate is not None:
+        pregate["expanded_signs"] = np.where(test, votes, 0)
+        pregate["expanded_vote"] = votes
     primary = dict(summary, axes={**summary["axes"]}, eligible_frames=len(slots))
     ledger = dict(
         schema="leo.rooftop-fullsamp04-motion/v1",

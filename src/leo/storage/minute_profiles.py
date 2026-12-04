@@ -46,6 +46,10 @@ FS05_FILES = {
     "full/fullsamp05.json": "FULLSAMP05 upper-sign evidence",
     "full/fullsamp05-diagnostics.json": "FULLSAMP05 diagnostic measurements",
 }
+FS05_OPTIONAL_FILES = {
+    "full/xyz-decision-audit.json": "XYZ reader decisions and held-frame evidence",
+    "full/xyz-decision-audit.png": "XYZ candidate offsets, bit gains and losses",
+}
 SECOND_COMPARISONS = {
     SECOND_FS04_SCHEMA: ("FULLSAMP03", "FULLSAMP04"),
     SECOND_FS05_SCHEMA: ("FULLSAMP04", "FULLSAMP05"),
@@ -139,6 +143,7 @@ def artifacts(seal, schema):
             )
     if schema == SECOND_FS05_SCHEMA:
         labels.update(FS05_FILES)
+        labels.update(FS05_OPTIONAL_FILES)
     if schema == SCHEMA:
         labels["window-comparison.png"] = "FULLSAMP02 · full 400 ms versus two 200 ms halves"
     for path, digest in sorted(seal.items()):
