@@ -107,8 +107,12 @@ def channel_products(parts, mode):
 
 def products(iq, start, cfo, arc, mode=SELECTED_MODE):
     """Return target/following-symbol products. Zero denotes unobserved resources."""
-    result = channel_products(
-        grids(iq, start, cfo, arc, include_pss=mode.startswith("joint-")), mode
-    )
-    result[:, ~arc.covered(fields.DATA, cfo)] = 0
+    grid = grids(iq, start, cfo, arc, include_pss=mode.startswith("joint-"))
+    return masked_products(grid, arc.covered(fields.DATA, cfo), mode)
+
+
+def masked_products(grid, mask, mode=SELECTED_MODE):
+    """Read an already computed grid while keeping the specified physical aperture."""
+    result = channel_products(grid, mode)
+    result[:, ~mask] = 0
     return result

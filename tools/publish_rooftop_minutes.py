@@ -9,12 +9,34 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path("/srv/bulk/leo/rooftop-minute")
 MINUTE = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-0[123])?")
+
+
+def unpublished_names(root):
+    """Return archived observations awaiting an atomic report, including active work and retries."""
+    def directories(folder):
+        try:
+            with os.scandir(root / folder) as entries:
+                return {e.name for e in entries if e.is_dir(follow_symlinks=False)}
+        except FileNotFoundError:
+            return set()
+
+    archived = directories("recordings")
+    published = directories("reports")
+    return sorted(name for name in archived - published if MINUTE.fullmatch(name))
+
+
+def job_state(path):
+    try:
+        return json.loads(path.read_bytes())
+    except FileNotFoundError:
+        # A completed worker removes its transient state after the report goes live.
+        return {}
 
 
 def save(path, data):
@@ -30,12 +52,43 @@ def save(path, data):
             Path(temp.name).unlink(missing_ok=True)
 
 
+def analysis_timeout(source):
+    try:
+        receipt = json.loads((source / "verified.json").read_bytes())
+    except (OSError, ValueError):
+        return 900
+    if (
+        isinstance(receipt, dict)
+        and receipt.get("schema") == "spf.fixed-direct-async-verification/v1"
+        and receipt.get("verified") is True
+        and isinstance(receipt.get("configuration"), dict)
+        and receipt["configuration"].get("window_ms") == 1000
+        and receipt.get("frames") == 40
+        and receipt.get("acquired_frames") == 41
+        and receipt.get("sample_rate_hz") == receipt.get("samples_per_rx") == 60_000_000
+    ):
+        return 3600
+    return 900
+
+
 def analyze(source, output):
     script = Path(__file__).with_name("analyze_minute_burst.py")
-    subprocess.run([sys.executable, str(script), str(source), "--output", str(output)], check=True)
+    subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            str(source),
+            "--output",
+            str(output),
+            "--station-root",
+            str(source.parent.parent),
+        ],
+        check=True,
+        timeout=analysis_timeout(source),
+    )
 
 
-def drain(root, *, limit=3, process=analyze, clock=time.time):
+def drain(root, *, limit=3, process=analyze, clock=time.time, replenish=False, poll_seconds=3):
     """Rebuild queue membership from atomically archived captures and completed reports."""
     if limit < 1:
         raise ValueError("limit must be positive")
@@ -48,16 +101,6 @@ def drain(root, *, limit=3, process=analyze, clock=time.time):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return results
-        # A report directory becomes visible only after the analyzer seals and renames it.
-        complete = {p.name for p in reports.iterdir() if MINUTE.fullmatch(p.name) and p.is_dir()}
-        queue = sorted(
-            p
-            for p in recordings.iterdir()
-            if MINUTE.fullmatch(p.name)
-            and p.name not in complete
-            and p.is_dir()
-            and not p.is_symlink()
-        )
 
         def run_one(job):
             source, previous = job
@@ -88,24 +131,47 @@ def drain(root, *, limit=3, process=analyze, clock=time.time):
                 state["status"] = "published"
             return source.name, state["status"]
 
-        jobs = []
-        for source in queue:
-            path = work / f"{source.name}.json"
-            previous = json.loads(path.read_bytes()) if path.is_file() else {}
-            if clock() < previous.get("retry_after_s", 0):
-                continue
-            jobs.append((source, previous))
-            if len(jobs) >= limit:
-                break
-        with ThreadPoolExecutor(max_workers=min(3, limit)) as workers:
-            results.extend(workers.map(run_one, jobs))
-    return results
+        def ready(busy, count):
+            for name in unpublished_names(root):
+                if name in busy:
+                    continue
+                previous = job_state(work / f"{name}.json")
+                if clock() >= previous.get("retry_after_s", 0):
+                    yield recordings / name, previous
+                    count -= 1
+                    if not count:
+                        break
+
+        with ThreadPoolExecutor(max_workers=limit if replenish else min(3, limit)) as workers:
+            if not replenish:
+                return list(workers.map(run_one, ready(set(), limit)))
+            active = {}
+            while True:
+                if len(active) < limit:
+                    for job in ready(set(active.values()), limit - len(active)):
+                        active[workers.submit(run_one, job)] = job[0].name
+                if not active:
+                    return []
+                # Poll for new archives while a slow clock occupies one worker.
+                finished, _ = wait(
+                    active,
+                    timeout=poll_seconds if len(active) < limit else None,
+                    return_when=FIRST_COMPLETED,
+                )
+                for future in finished:
+                    active.pop(future)
+                    print(*future.result(), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--limit", type=int, default=3)
+    parser.add_argument(
+        "--replenish",
+        action="store_true",
+        help="Refill available workers until the archive queue is empty",
+    )
     args = parser.parse_args()
-    for identifier, status in drain(args.root, limit=args.limit):
+    for identifier, status in drain(args.root, limit=args.limit, replenish=args.replenish):
         print(identifier, status, flush=True)

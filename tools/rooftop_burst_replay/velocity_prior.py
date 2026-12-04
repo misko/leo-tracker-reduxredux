@@ -64,6 +64,29 @@ def native():
         double,
     ]
     lib.score_tracks.restype = None
+    lib.fit_acceleration_grid.argtypes = [
+        double,
+        double,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        double,
+    ]
+    lib.fit_acceleration_grid.restype = None
+    lib.step_trajectory.argtypes = [
+        ctypes.c_int,
+        double,
+        double,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        double,
+    ]
+    lib.step_trajectory.restype = None
     return lib
 
 
@@ -343,7 +366,7 @@ def summarize(params, evaluations, held_positions, exact, per_frame_exact, slope
     )
 
 
-def fit_axis(times_s, observations, folds, axis, prior_path=PRIOR_PATH):
+def fit_axis(times_s, observations, folds, axis, prior_path=PRIOR_PATH, *, midpoint_s=0.1):
     """Return fold-specific fits and held evidence for target/three independently fit controls."""
     t = np.asarray(times_s, dtype=np.float64)
     obs = np.asarray(observations, dtype=np.float64)
@@ -355,12 +378,12 @@ def fit_axis(times_s, observations, folds, axis, prior_path=PRIOR_PATH):
         or not np.isfinite(obs).all()
         or not np.isfinite(t).all()
         or not np.all(np.diff(t) > 0)
-        or np.any((t < 0) | (t >= 0.2))
+        or np.any((t < 0) | (t >= 2 * midpoint_s))
         or any(set(f) != set(range(4)) for f in groups)
         or axis not in ("X", "Y")
     ):
-        raise ValueError("Invalid clean 200-ms four-placement inputs or fold assignments")
-    sampler = Search(t - 0.1, obs, axis, prior_path)
+        raise ValueError("Invalid clean four-placement inputs or fold assignments")
+    sampler = Search(t - midpoint_s, obs, axis, prior_path)
     params = np.zeros((len(MODELS), 3, 4, 4, 2))
     evaluated = [[] for _ in MODELS]
     positions = np.zeros((len(MODELS), 3, len(t), 4))
@@ -408,9 +431,9 @@ def prior_metadata():
     return {k: v for k, v in prior_document(PRIOR_PATH).items() if k != "counts"}
 
 
-def archived_refinement(times, obs, assignments, archived):
+def archived_refinement(times, obs, assignments, archived, *, midpoint_s=0.1):
     """Use the legacy training-only lines as independent initial estimates for a local re-fit."""
-    centered = times - 0.1
+    centered = times - midpoint_s
     held_local = np.empty_like(times)
     original_velocities, local_velocities = [], []
     for fold in range(xy_motion.FOLDS):
@@ -423,8 +446,8 @@ def archived_refinement(times, obs, assignments, archived):
     return float(np.median(original_velocities)), float(np.median(local_velocities)), held_local
 
 
-def analyze_axis(times, obs, assignments, axis, legacy_axis):
-    models = fit_axis(times, obs, assignments, axis)
+def analyze_axis(times, obs, assignments, axis, legacy_axis, *, midpoint_s=0.1):
+    models = fit_axis(times, obs, assignments, axis, midpoint_s=midpoint_s)
     result = models["prior"]
     local = models["local"]
     # Each frame must agree under both objectives and every split. A changed
@@ -439,7 +462,9 @@ def analyze_axis(times, obs, assignments, axis, legacy_axis):
         reproducible[key] = sorted(b for b in common if not (unstable >> b) & 1)
 
     published = np.asarray(legacy_axis["held_target_m"]["moving"], dtype=np.float64)
-    old_v, local_v, local_held = archived_refinement(times, obs, assignments[0], published)
+    old_v, local_v, local_held = archived_refinement(
+        times, obs, assignments[0], published, midpoint_s=midpoint_s
+    )
     slopes = np.asarray(result["fold_velocity_mps"])[:, :, 0]
     velocity = float(np.median(slopes[0]))
     span = float(np.ptp(slopes))
@@ -508,7 +533,14 @@ def analyze(data, legacy_motion):
     assignments = np.asarray(legacy_motion["folds"], dtype=np.int32)
     result.update(slot=slots.tolist(), time_s=times.tolist(), folds=assignments.tolist())
     result["axes"] = {
-        axis: analyze_axis(times, evidence[:, i], assignments, axis, legacy_motion["axes"][axis])
+        axis: analyze_axis(
+            times,
+            evidence[:, i],
+            assignments,
+            axis,
+            legacy_motion["axes"][axis],
+            midpoint_s=legacy_motion["time_origin_s"],
+        )
         for i, axis in enumerate("XY")
     }
     return result

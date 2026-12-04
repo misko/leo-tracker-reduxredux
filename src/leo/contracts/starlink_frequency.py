@@ -9,6 +9,12 @@ STARLINK_LNB_LO_HZ = 9_750_000_000
 STARLINK_CHANNEL_SPACING_HZ = 250_000_000
 STARLINK_CHANNEL_OCCUPIED_BANDWIDTH_HZ = 240_000_000
 ROOFTOP_MINUTE_CHANNELS = (1, 2, 3, 4)
+SECOND_XYZ_IF_HZ = 1_342_343_750
+# Maximizes the minimum margin to the two guarded receiver edges for all 192
+# channel-2, directory-24 XYZ tones over the FS03 received offset range.
+DIRECT_XYZ_IF_HZ = 1_341_810_378
+SECOND_XYZ_RF_BANDWIDTH_HZ = 56_000_000
+TIGHT_XYZ_RF_BANDWIDTH_HZ = 49_680_000
 _ID_MARKER_OFFSET_HZ = 13 * 234_375
 _FIRST_LOWER_EDGE_RF_CENTER_HZ = 10_709_687_500
 _FIRST_UPPER_EDGE_RF_CENTER_HZ = 10_940_312_500
@@ -61,6 +67,24 @@ def channel_center_if_hz(channel: int) -> int:
 def id_if_hz(channel: int) -> int:
     """Requested ID/marker tuning of the 60 MS/s recorder."""
     return channel_center_if_hz(channel) + _ID_MARKER_OFFSET_HZ
+
+
+def second_xyz_tuning(
+    requested_if_hz: int, rf_bandwidth_hz: int = SECOND_XYZ_RF_BANDWIDTH_HZ
+) -> str:
+    """Identify a station one-second tuning by its commanded IF and RF bandwidth."""
+    if type(requested_if_hz) is int and type(rf_bandwidth_hz) is int:
+        if rf_bandwidth_hz == SECOND_XYZ_RF_BANDWIDTH_HZ:
+            if requested_if_hz == SECOND_XYZ_IF_HZ:
+                return "xyz"
+            if requested_if_hz == DIRECT_XYZ_IF_HZ:
+                return "xyz_direct"
+        if requested_if_hz == DIRECT_XYZ_IF_HZ and rf_bandwidth_hz == TIGHT_XYZ_RF_BANDWIDTH_HZ:
+            return "xyz_direct_49_68"
+    raise ValueError(
+        f"unsupported one-second XYZ profile IF and RF bandwidth: "
+        f"{requested_if_hz!r}, {rf_bandwidth_hz!r}"
+    )
 
 
 def channel_from_id_if(actual_if_hz: int) -> int:

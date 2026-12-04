@@ -36,14 +36,27 @@ CHANNEL_EXTENDED_SHA256 = {
 }
 
 
-def rooftop_release():
-    """Bind the three source modules, including the ledger, to the one rooftop serial."""
-    default = Path(__file__).resolve().parents[3] / "plutosdr-fw-v065/scripts/v065"
-    scripts = Path(os.environ.get("PLUTO_V065_SCRIPTS", default)).resolve()
-    observed = {
+def source_hashes(scripts):
+    return {
         name: hashlib.sha256((scripts / f"{name}.py").read_bytes()).hexdigest()
         for name in RELEASE_SHA256
     }
+
+
+def rooftop_release(*, channel_reader=None):
+    """Bind the three source modules, including the ledger, to the one rooftop serial."""
+    default = Path(__file__).resolve().parents[3] / "plutosdr-fw-v065/scripts/v065"
+    scripts = Path(os.environ.get("PLUTO_V065_SCRIPTS", default)).resolve()
+    if channel_reader is not None and "PLUTO_V065_SCRIPTS" not in os.environ:
+        # All four scheduled channels require the extended verifier. Installed
+        # source is optional on a replay machine with a qualified sibling checkout.
+        try:
+            installed = source_hashes(channel_reader)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            installed = None
+        if installed == CHANNEL_EXTENDED_SHA256:
+            scripts = channel_reader.resolve()
+    observed = source_hashes(scripts)
     if observed not in (
         RELEASE_SHA256,
         EXTENDED_SHA256,
@@ -51,15 +64,29 @@ def rooftop_release():
         CHANNEL_EXTENDED_SHA256,
     ):
         raise ValueError("Unexpected v0.65 host recorder/verifier source pair")
+    return bind_rooftop_modules(scripts, tuple(RELEASE_SHA256))
+
+
+def bind_rooftop_modules(scripts, names):
+    """Bind the caller's source-checked firmware modules to the physical rooftop receiver."""
+    return bind_station_modules(scripts, names, HOST, SERIAL)
+
+
+def bind_station_modules(scripts, names, host, serial):
+    """Keep the radio, firmware helpers and station ledger on the same physical receiver."""
     sys.path.insert(0, str(scripts))
-    bench, verify, capture = [importlib.import_module(name) for name in RELEASE_SHA256]
-    for module in (bench, verify, capture):
+    modules = [importlib.import_module(name) for name in names]
+    for module in modules:
         if Path(module.__file__).resolve() != scripts / f"{module.__name__}.py":
             raise ValueError("Module already loaded from a different release")
-        module.SERIAL = SERIAL
-    bench.HOST = HOST
-    verify.URI = capture.URI = f"ip:{HOST}"
-    return bench, verify, capture
+    for module in modules:
+        if hasattr(module, "SERIAL"):
+            module.SERIAL = serial
+        if hasattr(module, "URI"):
+            module.URI = f"ip:{host}"
+        if module.__name__ == "bench":
+            module.HOST = host
+    return tuple(modules)
 
 
 def observe(

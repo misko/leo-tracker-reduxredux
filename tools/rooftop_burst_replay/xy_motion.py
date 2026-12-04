@@ -154,14 +154,14 @@ def fit_axis(lib, t, obs, assignments):
     )
 
 
-def analyze(burst, number, data):
+def analyze(burst, number, data, *, duration_s=0.2):
     """Evaluate one clock from its already verified, channel-aware, clean paired apertures."""
     slots = np.flatnonzero(data["eligible"])
     times = data["times"][slots]
     obs = data["xy_evidence"]
     if (
         obs.shape != (len(slots), 2, len(fit.ARMS), 64)
-        or not np.all(np.isfinite(times) & (times >= 0) & (times < 0.2))
+        or not np.all(np.isfinite(times) & (times >= 0) & (times < duration_s))
         or not np.all(np.diff(times) > 0)
     ):
         raise ValueError("unexpected X/Y clock evidence or sample times")
@@ -175,7 +175,7 @@ def analyze(burst, number, data):
         seeds=list(SEEDS),
         bit_indices_lsb0=BITS.tolist(),
         fitted_bit_range_lsb0=list(BANDS["fit"]),
-        time_origin_s=0.1,
+        time_origin_s=duration_s / 2,
         control_placements=["following_symbol", "displaced_342us", "displaced_620us"],
     )
     if len(slots) < MIN_FRAMES:
@@ -194,7 +194,7 @@ def analyze(burst, number, data):
         )
     slots, times, obs = slots[valid], times[valid], obs[valid]
     assignments = [frame_folds(burst, number, slots, seed) for seed in SEEDS]
-    t = np.ascontiguousarray(times - 0.1)
+    t = np.ascontiguousarray(times - duration_s / 2)
     return dict(
         **meta,
         status="analyzed",

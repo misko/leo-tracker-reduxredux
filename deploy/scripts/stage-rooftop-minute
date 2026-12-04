@@ -6,10 +6,17 @@ dest=${1:?provide a new release directory}
 scripts=${2:?provide the v0.65 manual 200 ms recorder directory}
 binding=${3:?provide the v0.65 Python iio.py}
 library=${4:?provide the matching native libiio.so.0.25}
+profile_scripts=${5:?provide the qualified fixed-burst profile host script directory}
 cd "$repo"
 mkdir -m 0755 "$dest"
 dest=$(realpath "$dest")
 mkdir -m 0755 "$dest/v065"
+mkdir -m 0755 "$dest/v065-profile"
+install -m 0644 "$profile_scripts"/{bench,capture,verify,burst_profile,rooftop_slot}.py "$dest/v065-profile/"
+mkdir -m 0755 "$dest/v065-direct"
+install -m 0644 "$profile_scripts"/{bench,capture,verify,rooftop_slot}.py "$dest/v065-direct/"
+(cd "$dest/v065-direct" && patch --batch --fuzz=0 -p1 < "$repo/deploy/station/direct-async-bench.patch"
+ echo '6bb522a66fc39036a44953e2914313720f375132990e051fc44e04b7a678f1c4  bench.py' | sha256sum --check --status)
 install -m 0644 "$scripts"/{bench,capture,verify}.py "$binding" "$dest/v065/"
 install -m 0644 "$library" "$dest/v065/libiio.so.0"
 ln -s libiio.so.0 "$dest/v065/libiio.so"
@@ -17,23 +24,33 @@ ln -s libiio.so.0 "$dest/v065/libiio.so"
     cd "$dest/v065"
     sha256sum --check --status <<'HASHES'
 92b6cdb5a4939f58a47a5863fe290ff85e3534259a04ff72fb23756e39f2fd00  bench.py
-60d79a98710f28003ed9e6d544ad216174be0aaeb77b80341080d29c83420344  capture.py
-b76f5750b9312c0fbd40759c6bf711362717193bb7e18b0243d5862d5481e2a1  verify.py
 943995d22acef36a57362e0f8871ef0578d11f80ebf45114c86246d76c5a4be5  iio.py
 a82f5dabeca7f5726f71afb554802b26c72fe6def7c0bc8a7dadd6aa233c2c30  libiio.so.0
 HASHES
-    patch --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$repo/deploy/station/rooftop-id-channels.patch"
+    if sha256sum --check --status <<'LEGACY'
+60d79a98710f28003ed9e6d544ad216174be0aaeb77b80341080d29c83420344  capture.py
+b76f5750b9312c0fbd40759c6bf711362717193bb7e18b0243d5862d5481e2a1  verify.py
+LEGACY
+    then
+        patch --batch --fuzz=0 --no-backup-if-mismatch -p1 < "$repo/deploy/station/rooftop-id-channels.patch"
+    fi
     sha256sum --check --status <<'HASHES'
 ea10a5fd2c224496eb2ad00e09879920bf85b99615f4a7d8b176835e1869e9e7  capture.py
 9e5114c12859834555da432aecb2afe9852144fd9fd81d7d52e5c54dafc712b2  verify.py
 HASHES
 )
+PYTHONPATH="$repo/src:$repo" "${ROOFTOP_STAGE_PYTHON:-.venv/bin/python}" -B -c \
+    'from pathlib import Path; import sys; from tools.rooftop_profile400 import load_tools; load_tools(Path(sys.argv[1]))' "$dest/v065-profile"
 PYTHONPATH="$repo/src:$repo" "${ROOFTOP_STAGE_PYTHON:-.venv/bin/python}" \
     -B tools/analyze_minute_burst.py --runtime-files > "$dest/runtime-files.txt"
 printf '%s\n' reports/2026_11_29_rooftop_manual_id/manual_trial.py \
     reports/2026_11_29_v065_rooftop/rooftop_capture.py \
-    tools/{record_rooftop_minute,run_satellite_id_scan,publish_rooftop_minutes,backfill_rooftop_quality}.py \
+    tools/{record_rooftop_minute,run_satellite_id_scan,publish_rooftop_minutes,backfill_rooftop_quality,backfill_rooftop_donor}.py \
     tools/review_rooftop_minute_campaign.py \
+    tools/{fixed_xyz_second,rooftop_direct1000,verify_rooftop_second}.py \
     deploy/systemd/leo-rooftop-minute-{capture,publish}.{service,timer} >> "$dest/runtime-files.txt"
 rsync -r --files-from="$dest/runtime-files.txt" ./ "$dest/"
+chmod 0755 "$dest/tools/rooftop_fleet_context.py"
 (cd "$dest" && xargs -d '\n' sha256sum < runtime-files.txt > SHA256SUMS)
+(cd "$dest" && sha256sum v065-profile/*.py >> SHA256SUMS)
+(cd "$dest" && sha256sum v065-direct/*.py >> SHA256SUMS)

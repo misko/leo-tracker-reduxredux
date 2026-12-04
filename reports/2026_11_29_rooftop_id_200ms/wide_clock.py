@@ -14,32 +14,86 @@ sys.path.insert(0, str(HERE.parent / "2026_11_29_wide_xyz_decoder"))
 import recover_xyz as wide  # noqa: E402
 
 from leo.analysis.starlink.interior_waveform import TRIM  # noqa: E402
-from leo.contracts.starlink_frequency import channel_center_if_hz, channel_from_id_if  # noqa: E402
+from leo.contracts.starlink_frequency import (  # noqa: E402
+    SECOND_XYZ_RF_BANDWIDTH_HZ,
+    channel_center_if_hz,
+    channel_from_id_if,
+)
 
 
-def marker_aperture(center, low=None, high=None):
-    carrier = channel_center_if_hz(channel_from_id_if(center))
-    return wide.aperture(SOURCE_RATE, center, carrier, 56_000_000, low, high)
+def marker_aperture(
+    center, low=None, high=None, *, channel=None, rf_bandwidth_hz=SECOND_XYZ_RF_BANDWIDTH_HZ
+):
+    carrier = channel_center_if_hz(channel_from_id_if(center) if channel is None else channel)
+    return wide.aperture(SOURCE_RATE, center, carrier, rf_bandwidth_hz, low, high)
 
 
-def preambles(raw, center, block=3_000_000, *, diagnostics=None):
-    arc = marker_aperture(center)
+def source_aperture(source, *, reference_edges=()):
+    """The measured relative passband belongs to the 56 MHz RF filter setting."""
+    bandwidth = source.get("rf_bandwidth_hz", SECOND_XYZ_RF_BANDWIDTH_HZ)
+    edges = reference_edges if bandwidth == SECOND_XYZ_RF_BANDWIDTH_HZ else ()
+    return marker_aperture(
+        source["center_hz"], *edges, channel=source.get("channel"), rf_bandwidth_hz=bandwidth
+    )
+
+
+def preambles(
+    raw,
+    center,
+    block=3_000_000,
+    *,
+    diagnostics=None,
+    channel=None,
+    block_cache=None,
+    origin=0,
+    rf_bandwidth_hz=SECOND_XYZ_RF_BANDWIDTH_HZ,
+):
+    arc = marker_aperture(center, channel=channel, rf_bandwidth_hz=rf_bandwidth_hz)
     templates = wide.sync_templates(wide.axis_model("X")[1], arc.center_bin, arc.width)
     pad = 3000
     actual, wrong = [], []
     for start in range(0, len(raw), block):
         end = min(start + block, len(raw))
         left, right = max(0, start - pad), min(len(raw), end + pad)
-        options = {}
-        if diagnostics is not None:
-            options = dict(
-                diagnostics=diagnostics,
-                core=(start - left + TRIM, end - left + TRIM),
-                sample_offset=left - TRIM,
-            )
-        hits, controls = wide.acquisition(
-            raw[left:right], templates, wide.DEFAULT_CFO_HZ, **options
+        core = (start - left + TRIM, end - left + TRIM)
+        # The cache belongs to one verified recording. Include both padded edges
+        # so the two blocks touching the half boundary get independent searches.
+        key = (
+            center,
+            channel,
+            rf_bandwidth_hz,
+            origin + left,
+            origin + right,
+            core,
+            diagnostics is not None,
         )
+        if block_cache is not None and key in block_cache:
+            hits, controls, block_stats = block_cache[key]
+        else:
+            block_stats = None
+            if diagnostics is not None:
+                block_stats = {
+                    arm: dict(best_coarse=None, coarse_peaks=0) for arm in ("target", "wrong_lag")
+                }
+            hits, controls = wide.acquisition(
+                raw[left:right],
+                templates,
+                wide.DEFAULT_CFO_HZ,
+                diagnostics=block_stats,
+                core=core,
+                sample_offset=-TRIM,
+            )
+            if block_cache is not None:
+                block_cache[key] = (hits, controls, block_stats)
+        if diagnostics is not None:
+            for arm, stats in block_stats.items():
+                diagnostics[arm]["coarse_peaks"] += stats["coarse_peaks"]
+                best = stats["best_coarse"]
+                previous = diagnostics[arm]["best_coarse"]
+                if best is not None and (previous is None or best["sum"] > previous["sum"]):
+                    diagnostics[arm]["best_coarse"] = dict(
+                        best, sample_index=left + best["sample_index"]
+                    )
         for candidates, output in ((hits, actual), (controls, wrong)):
             for r in candidates:
                 i = left + r["sample_index"]

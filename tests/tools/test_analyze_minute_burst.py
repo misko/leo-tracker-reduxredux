@@ -102,6 +102,37 @@ def test_no_clock_publication_is_atomic_repeatable_and_verified(tmp_path, monkey
     result = worker.run(burst, output)
     assert result["status"] == "no_clock" and result["stable_x_bits"] == 0
     assert result["clocks"] == result["confirmed_ids"] == []
+    primary = json.loads((output / "fullsamp.json").read_bytes())
+    assert primary["schema"] == "leo.rooftop-fullsamp/v1"
+    assert primary["manifest_sha256"] == source["manifest_sha256"]
+    assert result["algorithm_name"] == primary["algorithm_name"] == "FULLSAMP02"
+    assert result["fullsamp"] == {
+        "algorithm_name": "FULLSAMP02",
+        "status": "no_clock",
+        "confirmed_ids": [],
+        "clocks": [],
+        "bits_png": "fullsamp-bits.png",
+    }
+    assert all(primary[k] == v for k, v in result["fullsamp"].items())
+    with Image.open(output / primary["bits_png"]) as im:
+        assert im.format == "PNG" and "FULLSAMP02" in im.info["Title"]
+    recovery = json.loads((output / "recovery.json").read_bytes())
+    direct_layouts = json.loads(
+        (output / recovery["direct_layout_evidence"]["artifact"]).read_bytes()
+    )
+    assert direct_layouts["schema"] == "leo.rooftop-layout-evidence/v1"
+    assert direct_layouts["manifest_sha256"] == source["manifest_sha256"]
+    assert (
+        direct_layouts["frames"] == [] and direct_layouts["summary"]["marker_candidate_rows"] == 0
+    )
+    assert recovery["clocks"] == [] and recovery["manifest_sha256"] == source["manifest_sha256"]
+    donor = json.loads((output / "donor-evidence.json").read_bytes())
+    assert donor["manifest_sha256"] == source["manifest_sha256"]
+    assert donor["clocks"] == [] and donor["orbit_by_word"] == {} and donor["channel"] == 2
+    assert recovery["tuning"]["actual_if_hz"] == source["center_hz"]
+    assert recovery["tuning"]["channel"] == 2 and result["recovery"]["strict_clocks"] == 0
+    with Image.open(output / "recovery-spectrum.png") as spectrum:
+        assert spectrum.format == "PNG"
     assert result["xy_motion"] == {
         "status": "no_clock",
         "method": "random-frame-xy-motion-v1",
@@ -146,6 +177,19 @@ def test_no_clock_publication_is_atomic_repeatable_and_verified(tmp_path, monkey
 
 
 def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
+    # The recovery stage's strict clocks supply the primary RF decisions.
+    primaries = [
+        dict(
+            clock=n,
+            origin="strict",
+            fullsamp=dict(
+                identity=dict(id_word=w, id_bits=16, id_mask="0xffff", id_ones=hex(w)),
+                motion=dict(status="insufficient_frames", axes={}),
+            ),
+        )
+        for n, w in enumerate((23, 81), 1)
+    ]
+    monkeypatch.setattr(worker.recovery_report, "publish", lambda *args: {"clocks": primaries})
     tracks = [
         dict(tag=n, slots=[], full_window_fit={"status": "insufficient training seeds"})
         for n in (23, 79)
@@ -246,6 +290,12 @@ def test_two_clocks_retain_independent_reads_and_fits(tmp_path, monkeypatch):
         [],
     )
     assert record["confirmed_ids"] == [23, 79] and record["accepted_frames"] == 2
+    assert record["fullsamp"]["confirmed_ids"] == [23, 81]
+    assert record["fullsamp"]["status"] == "measured"
+    primary = json.loads((tmp_path / "fullsamp.json").read_bytes())
+    assert primary["clocks"] == record["fullsamp"]["clocks"]
+    with pytest.raises(ValueError, match="every strict clock"):
+        worker.fullsamp_publication.publish(tmp_path, record["source"], {"clocks": primaries}, 3)
     assert [c["clock"] for c in record["clocks"]] == [1, 2]
     assert all(c["stable_bits"] == [] for c in record["clocks"])
     assert sum(a["name"] == "random-linear-fits.png" for a in record["artifacts"]) == 1
@@ -313,6 +363,7 @@ def test_csv_bit_signs_and_matched_ranks_use_the_same_order(tmp_path):
 
 def test_worker_staging_contains_grid_source_and_scientific_modules():
     files = worker.runtime_files()
+    assert worker.recovery_report.donor_orbit.SITE.relative_to(worker.ROOT).as_posix() in files
     assert "reports/2026_11_29_rooftop_motion_fit/grid.cc" in files
     assert "tools/rooftop_burst_replay/channel_reference.py" in files
     assert "tools/rooftop_burst_replay/xy_motion.py" in files
@@ -322,6 +373,9 @@ def test_worker_staging_contains_grid_source_and_scientific_modules():
         "velocity_plots.py",
         "velocity_scores.cc",
         "velocity_marginals.json",
+        "layout_evidence.py",
+        "layout_publication.py",
+        "shoulder_z.py",
     ):
         assert f"tools/rooftop_burst_replay/{name}" in files
     assert all((worker.ROOT / p).is_file() and not Path(p).is_absolute() for p in files)

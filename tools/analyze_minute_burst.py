@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import sys
@@ -17,9 +18,12 @@ if __name__ == "__main__":
     os.environ.setdefault("OMP_NUM_THREADS", "4")
 
 from tools.rooftop_burst_replay import (  # noqa: E402
+    fullsamp_publication,
     minute_fields,
     minute_pyramid,
     minute_quality,
+    recovery_report,
+    recovery_sync,
     stable_x_random,
     sync,
     velocity_prior,
@@ -59,6 +63,20 @@ def stable_calls(window):
 
 
 LABELS = {
+    "fullsamp.json": "FULLSAMP02 primary spacecraft ID and X/Y motion results",
+    "fullsamp-bits.png": "FULLSAMP02 spacecraft ID and supported X/Y bits by clock",
+    "fullsamp-layout-id.json": "FULLSAMP02 strict-clock layout ID evidence and controls",
+    "fullsamp-layout-id.png": "FULLSAMP02 strict-clock layout ID signs",
+    "fullsamp-joint-id.json": "FULLSAMP02 strict-clock whole-word ID evidence and controls",
+    "fullsamp-joint-id.png": "FULLSAMP02 strict-clock whole-word ID signs",
+    "allocation-header.json": "Later coded header blocks, reciprocal generator checks and controls",
+    "allocation-header.png": "Four-byte later header decisions by frame",
+    "header-fragments.json": "Additional later-header bits, source masks and controls",
+    "header-fragments.png": "Additional later-header bits by frame and wire byte",
+    "position-bit-sources.png": "Per-frame X/Y bit sources and withheld conflicts",
+    "layout-evidence.json": "Marker-selected directory lengths and conditional field measurements",
+    "direct-layout-evidence.json": "Directory markers on direct frame starts and duplicate links",
+    "donor-evidence.json": "Random-frame ID evidence and causal orbits for same-channel peers",
     "quality.json": "Capture, RF, synchronization and payload quality metrics",
     "overview.png": "Frame synchronization and control placements",
     "random-linear-fits.png": "Random-frame and full-window frequency fits",
@@ -75,6 +93,29 @@ LABELS = {
     "velocity-bits.png": "All 64 X and Y bits · held RF support",
     "velocity-folds.png": "X and Y velocity · random folds and quality checks",
     "velocity-prior.json": "All-64 position bits and velocity fit",
+    "recovery-sync.json": "Strict, weaker and folded frame evidence with false-placement controls",
+    "recovery-frames.csv": "All frame slots · ID, X, Y and Z tone evidence and coverage",
+    "recovery-bits.png": "Measured ID, X, Y and Z tones across all frame slots",
+    "recovery-held.png": "Joint fit and FULLSAMP01 · same held tones by X/Y bit",
+    "parity-modulation.png": "Binary modulation on OFDM symbol 3 and matched controls",
+    "shoulder-z.json": "Z shoulder tones, received frequencies and matched preamble controls",
+    "shoulder-z.png": "Conditional Z shoulder measurements by frame",
+    "layout-signature.json": "Proposed directory lengths, conditional field signs and six controls",
+    "layout-signature.png": "Direct RF signs at proposed directory placements",
+    "layout-grammar.json": (
+        "Single-frame directory decisions, margins, controls and conditional signs"
+    ),
+    "layout-grammar.png": "Direct field signs from single-frame alternate directory candidates",
+    "layout-grammar-motion.png": "Changing X signs on held carriers at 24 and 32 bytes",
+    "layout-id.json": "Pooled ID candidates across directory lengths, random halves and controls",
+    "joint-id.json": "Full-word spacecraft ID checks on missing bit positions",
+    "joint-id.png": "Direct bit evidence for the additional spacecraft ID candidate",
+    "layout-id.png": (
+        "Pooled spacecraft ID evidence in six random frame halves and displaced controls"
+    ),
+    "layout-signature-motion.png": "Two RF readouts compared with held X and Y motion predictions",
+    "recovery-spectrum.png": "Verified tuning and visible ID, X, Y and Z frequency map",
+    "recovery.json": "Frame recovery, tuning and per-field evidence",
 }
 
 
@@ -109,8 +150,7 @@ def publish_xy_clock(staging, source, number, result):
     return compact
 
 
-def publish_velocity_clock(staging, source, number, data, legacy):
-    result = velocity_prior.analyze(data, legacy)
+def publish_velocity_clock(staging, source, number, result):
     write(
         staging / f"clock-{number:02d}-velocity-prior.json",
         {
@@ -199,16 +239,19 @@ def publish_velocity_index(staging, source, clocks):
 
 def analyze(burst, staging, pairs, source, receipt, gain_metrics):
     iq = pairs[:, 0].astype("float32") + 1j * pairs[:, 1].astype("float32")
-    measured = sync.recover(iq, source, diagnostics=True)
+    direct = {}
+    measured = sync.recover(iq, source, diagnostics=True, direct=direct)
     acquisition = measured.pop("acquisition")
     tracks = measured["tracks"]
     render_sync(staging / "overview.png", source, measured)
     render_frequency_fits(staging / "random-linear-fits.png", source, measured)
     write(staging / "synchronization.json", {"source": source, "synchronization": measured})
-    stable, clocks, id_reads = {}, [], []
+    stable, clocks, id_reads, originals = {}, [], [], []
     burst_key = Path(source["path"]).name
-    if tracks:
+    reader = narrow = None
+    if tracks or direct.get("target") or len(iq) >= recovery_sync.MIN_TICKS * sync.TICK:
         reader = FractionalFields(iq, pairs, source, burst)
+    if tracks:
         narrow = wide.virtual_receiver(iq, source["center_hz"], wide.mr.RATE, wide.mr.SYNC_BW)
         for n, track in enumerate(tracks, start=1):
             data = minute_fields.read_track(reader, track, source["sample_rate_hz"])
@@ -217,7 +260,9 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
             legacy = xy_motion.analyze(burst_key, n, data)
             clock = minute_fields.track_products(staging, n, track, data, ident, xy_motion=legacy)
             clock["xy_motion"] = publish_xy_clock(staging, source, n, legacy)
-            clock["velocity_prior"] = publish_velocity_clock(staging, source, n, data, legacy)
+            baseline = velocity_prior.analyze(data, legacy)
+            clock["velocity_prior"] = publish_velocity_clock(staging, source, n, baseline)
+            originals.append((data, baseline, ident))
             stable[str(n)] = stable_x_random.infer_random(
                 burst_key,
                 n,
@@ -230,6 +275,10 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
             clock["stable_bits"] = stable_calls(stable[str(n)])
             clocks.append(clock)
     cp = minute_quality.cp_quality(iq, sample_rate_hz=source["sample_rate_hz"])
+    recovery = recovery_report.publish(
+        staging, burst, source, iq, reader, tracks, originals, cp, narrow, direct
+    )
+    primary = fullsamp_publication.publish(staging, source, recovery, len(tracks))
     quality = minute_pyramid.build(
         receipt,
         {**measured, "acquisition": acquisition},
@@ -294,7 +343,23 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
                 label=(
                     f"Clock {int(path.name.split('-')[1])} · {LABELS[suffix]}"
                     if path.name.startswith("clock-")
-                    and suffix.startswith(("xy-motion.", "velocity-"))
+                    and suffix.startswith(
+                        (
+                            "fullsamp-",
+                            "allocation-header",
+                            "header-fragments",
+                            "xy-motion.",
+                            "velocity-",
+                            "recovery",
+                            "layout-evidence",
+                            "layout-signature",
+                            "layout-grammar",
+                            "layout-id",
+                            "joint-id",
+                            "parity-modulation",
+                            "shoulder-z",
+                        )
+                    )
                     else LABELS[suffix]
                 ),
                 kind=path.suffix[1:],
@@ -304,6 +369,8 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
         )
     return dict(
         schema="leo.rooftop-minute-analysis/v1",
+        algorithm_name=primary["algorithm_name"],
+        fullsamp=primary,
         source=source,
         status="analyzed" if tracks else "no_clock",
         reason="Fractional timing and displaced controls evaluated."
@@ -316,6 +383,7 @@ def analyze(burst, staging, pairs, source, receipt, gain_metrics):
         stable_x_bits=sum(len(c["stable_bits"]) for c in clocks),
         xy_motion=xy_summary,
         velocity_prior=velocity_summary,
+        recovery=recovery,
         clocks=clocks,
         artifacts=artifacts,
     )
@@ -340,7 +408,7 @@ def verify_report(output, source):
     return report
 
 
-def run(burst, output):
+def run(burst, output, *, allow_development=False, station_root=None):
     burst, output = Path(burst).resolve(), Path(output).resolve()
     if (
         output.is_relative_to(burst)
@@ -348,6 +416,19 @@ def run(burst, output):
         or output.is_relative_to("/mnt/qnap01")
     ):
         raise ValueError("use a local report directory outside the recording")
+    receipt_path = burst / "verified.json"
+    if receipt_path.is_file() and json.loads(receipt_path.read_bytes()).get("schema") in {
+        "spf.fixed-burst-profile-verification/v1",
+        "spf.fixed-direct-async-verification/v1",
+    }:
+        from tools.analyze_rooftop_profile import run as analyze_profile
+
+        options = {}
+        if allow_development:
+            options["allow_development"] = True
+        if station_root is not None:
+            options["station_root"] = station_root
+        return analyze_profile(burst, output, **options)
     pairs, source = fields.read_science(burst)
     raw = (burst / "capture.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != source["manifest_sha256"]:
@@ -376,9 +457,16 @@ def run(burst, output):
 
 
 def runtime_files():
+    # Stage the profile dispatcher and its transitively imported readers. Only replaying
+    # a long profile opens its external, pinned firmware verifier.
+    importlib.import_module("tools.analyze_rooftop_profile")
     paths = {Path(__file__).resolve(), ROOT / "reports/2026_11_29_rooftop_motion_fit/grid.cc"}
+    paths.add(recovery_report.donor_orbit.SITE)
     module_dir = Path(velocity_prior.__file__).parent
-    paths.update(module_dir / name for name in ("velocity_scores.cc", "velocity_marginals.json"))
+    paths.update(
+        module_dir / name
+        for name in ("velocity_scores.cc", "velocity_marginals.json", "fullsamp04_calibration.json")
+    )
     for module in tuple(sys.modules.values()):
         file = getattr(module, "__file__", None)
         if file:
@@ -394,6 +482,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("burst", type=Path, nargs="?")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--station-root", type=Path, help="scheduled archive with triplet handoffs")
+    parser.add_argument(
+        "--allow-development-radio",
+        action="store_true",
+        help="allow offline replay of a verified development-radio profile",
+    )
     parser.add_argument(
         "--runtime-files", action="store_true", help="list relative paths for staging the worker"
     )
@@ -403,8 +497,19 @@ def main():
         return
     if not args.burst or not args.output:
         parser.error("supply a recording directory and --output")
-    report = run(args.burst, args.output)
+    report = run(
+        args.burst,
+        args.output,
+        allow_development=args.allow_development_radio,
+        station_root=args.station_root,
+    )
     print(f"{args.output} {report['status']} {report['accepted_frames']} accepted frames")
+    fleet = report.get("fleet_reference", {})
+    if fleet.get("status") == "unavailable":
+        print(
+            f"Causal fleet reference unavailable ({fleet['reason']}). "
+            "See RF-only measurements in the summary."
+        )
 
 
 if __name__ == "__main__":

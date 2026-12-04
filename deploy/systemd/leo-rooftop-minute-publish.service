@@ -9,12 +9,14 @@ User=leo
 Group=leo
 WorkingDirectory=/opt/leo-rooftop-minute/current
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PLUTO_V065_PROFILE_SCRIPTS=/opt/leo-rooftop-minute/current/v065-profile
 Environment=PYTHONPATH=/opt/leo-rooftop-minute/current/src:/opt/leo-rooftop-minute/current
 Environment=OPENBLAS_NUM_THREADS=1
-Environment=OMP_NUM_THREADS=4
+Environment=OMP_NUM_THREADS=1
+Environment=NUMPY_MADVISE_HUGEPAGE=0
 Environment=MPLCONFIGDIR=/srv/bulk/leo/rooftop-minute/work/matplotlib
-ExecStart=/opt/leo-xyz/runtime/venv/bin/python tools/publish_rooftop_minutes.py
-TimeoutStartSec=15min
+ExecStart=/opt/leo-xyz/runtime/venv/bin/python tools/publish_rooftop_minutes.py --replenish --limit 10
+TimeoutStartSec=infinity
 Nice=5
 NoNewPrivileges=yes
 PrivateTmp=yes

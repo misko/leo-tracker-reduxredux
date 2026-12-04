@@ -75,6 +75,7 @@ def read_track(reader, track, rate):
     joint_x = np.full((length, 64), np.nan)
     ranks = np.zeros((length, 64), dtype=int)
     words = []
+    direct_records = []
     markers = np.zeros(length, dtype=bool)
     phases = np.zeros(length, dtype=bool)
     tested = np.zeros(length, dtype=bool)
@@ -94,7 +95,32 @@ def read_track(reader, track, rate):
         joint_x[slot] = x[::-1]
         tested[slot] = True
         ranks[slot] = matched_ranks(joint, np.isfinite(x))[::-1]
-        layout = next(r for r in fields.all_layouts(joint, bands) if r["directory_bytes"] == 24)
+        layouts = fields.all_layouts(joint, bands)
+        if not clipped[slot]:
+            for record in layouts:
+                if record["layout_supported"]:
+                    direct_records.append(
+                        dict(
+                            slot=int(slot),
+                            directory_bytes=record["directory_bytes"],
+                            marker=record["marker"],
+                            axes={
+                                axis: {
+                                    k: row[k]
+                                    for k in (
+                                        "mask",
+                                        "raw_word",
+                                        "read_bits",
+                                        "conditional_axis_quality",
+                                        "phase_projection",
+                                        "wrong_symbol_phase_projection",
+                                    )
+                                }
+                                for axis, row in record["axes"].items()
+                            },
+                        )
+                    )
+        layout = next(r for r in layouts if r["directory_bytes"] == 24)
         markers[slot] = layout["layout_supported"]
         axis = layout["axes"].get("X")
         if axis is not None:
@@ -104,6 +130,7 @@ def read_track(reader, track, rate):
     return dict(
         active=active,
         eligible=eligible,
+        control_shifts=np.asarray(shifts, dtype=int).reshape(-1, 2),
         clipped=clipped,
         times=times,
         signed=signed,
@@ -111,6 +138,7 @@ def read_track(reader, track, rate):
         evidence=evidence,
         xy_evidence=np.stack((evidence[:, stable_x.METHODS.index("17_unit")], y_phase), axis=1),
         words=words,
+        direct_records=direct_records,
         markers=markers,
         phases=phases,
         tested=tested,

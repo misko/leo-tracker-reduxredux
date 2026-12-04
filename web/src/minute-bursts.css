@@ -3,6 +3,8 @@
 .minute-bursts header {justify-content:space-between; border-bottom:1px solid var(--line); margin-bottom:1rem;}
 .minute-bursts h1, .minute-bursts h2 {margin:.4rem 0;}
 .minute-layout {display:grid; grid-template-columns:minmax(27rem, 35rem) minmax(0,1fr); gap:1.8rem;}
+.minute-pacing {margin-bottom:1rem;}
+.minute-pacing h3, .minute-pacing p {margin:.25rem 0;}
 .minute-history {min-width:0;}
 .minute-table-scroll {max-height:70vh; overflow:auto; border:1px solid var(--line); border-radius:.4rem;}
 .minute-history table {width:100%; border-collapse:collapse; font-size:.81rem; font-variant-numeric:tabular-nums; background:var(--surface);}
@@ -44,6 +46,12 @@
 .minute-metrics .minute-metric-note {color:var(--muted); font-size:.72rem; line-height:1.35;}
 .minute-detail {min-width:0; overflow-wrap:anywhere;}
 .minute-detail figure {margin:.65rem 0;}.minute-detail figure img {width:100%; height:auto; margin-top:.5rem; display:block;}
+.minute-timing-plots {display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:.65rem;}
+.minute-timing-plots button[aria-pressed=true] {font-weight:700; text-decoration:underline;}
+.minute-timing-plots p {flex-basis:100%; margin:.15rem 0;}
+.minute-bit-support {overflow-x:auto;}
+.minute-bit-support svg {display:block; width:100%; min-width:36rem; height:auto;}
+.minute-bit-support figcaption {margin-top:.35rem;}
 .minute-detail select {max-width:100%;}.minute-detail details {padding:.6rem 0; border-top:1px solid var(--line);}
 .minute-detail summary {cursor:pointer;}
 .minute-motion {margin:1rem 0; min-width:0;}
@@ -56,3 +64,4 @@
 .minute-motion th:not(:first-child), .minute-motion td {text-align:right;}
 @media(max-width:950px){.minute-layout{grid-template-columns:1fr;}.minute-table-scroll{max-height:17rem;}}
 @media(max-width:500px){.minute-bursts{padding:.8rem;}.minute-history th,.minute-history td{padding:.4rem .22rem;}.minute-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}}
+.minute-fs02 code {overflow-wrap:anywhere;}

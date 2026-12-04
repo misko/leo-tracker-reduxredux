@@ -1,5 +1,5 @@
 [Unit]
-Description=Record three 200 ms randomized channel 1–4 ID and X observations from the rooftop radio
+Description=Record three one-second channel 2 XYZ windows from the rooftop radio
 After=network-online.target
 RequiresMountsFor=/srv/bulk/leo/rooftop-minute
 ConditionPathIsMountPoint=/srv/bulk
@@ -11,10 +11,11 @@ Group=leo
 WorkingDirectory=/opt/leo-rooftop-minute/current
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PLUTO_V065_SCRIPTS=/opt/leo-rooftop-minute/current/v065
-Environment=PYTHONPATH=/opt/leo-rooftop-minute/current/v065:/opt/leo-rooftop-minute/current/src:/opt/leo-rooftop-minute/current
-Environment=LD_LIBRARY_PATH=/opt/leo-rooftop-minute/current/v065
+Environment=PLUTO_V065_PROFILE_SCRIPTS=/opt/leo-rooftop-minute/current/v065-profile
+Environment=PYTHONPATH=/opt/leo-rooftop-minute/current/src:/opt/leo-rooftop-minute/current
+Environment=LD_LIBRARY_PATH=/opt/leo-xyz/runtime/venv/lib
 Environment=OPENBLAS_NUM_THREADS=1
-ExecStart=/opt/leo-xyz/runtime/venv/bin/python tools/record_rooftop_minute.py capture
+ExecStart=/opt/leo-xyz/runtime/venv/bin/python tools/record_rooftop_minute.py capture --window-ms 1000 --second-tunings balanced-three --max-unpublished 6 --max-analysis-age-s 300
 TimeoutStartSec=5min
 KillSignal=SIGINT
 TimeoutStopSec=45s

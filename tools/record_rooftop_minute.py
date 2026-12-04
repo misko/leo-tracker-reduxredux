@@ -1,4 +1,4 @@
-"""Capture three 200 ms rooftop windows from a balanced, randomized channel/gain schedule."""
+"""Capture a scheduled triplet of independent 60 MS/s rooftop windows."""
 
 import argparse
 import hashlib
@@ -18,21 +18,55 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / "src"), str(REPO), str(REPO / "reports/2026_11_29_rooftop_manual_id")]
 import manual_trial as trial  # noqa: E402
 
-from leo.contracts.starlink_frequency import channel_from_id_if, id_if_hz  # noqa: E402
+from leo.contracts.starlink_frequency import (  # noqa: E402
+    DIRECT_XYZ_IF_HZ,
+    SECOND_XYZ_RF_BANDWIDTH_HZ,
+    TIGHT_XYZ_RF_BANDWIDTH_HZ,
+    channel_from_id_if,
+    id_if_hz,
+    second_xyz_tuning,
+)
+from tools import publish_rooftop_minutes as publication  # noqa: E402
+from tools import verify_rooftop_second as direct_proof  # noqa: E402
+from tools.rooftop_direct1000 import CAPTURE_SCHEMA as DIRECT_CAPTURE_SCHEMA  # noqa: E402
+from tools.rooftop_direct1000 import GUARD_SECONDS, XYZ_IF_HZ  # noqa: E402
 from tools.run_satellite_id_scan import RADIO_LOCK, RESERVE, lock, write_json  # noqa: E402
 
 ROOT = Path("/srv/bulk/leo/rooftop-minute")
 SECOND = 1_000_000_000
 MINUTE = 60 * SECOND
 MAX_ATTEMPTS = 5
-SCIENCE_BYTES = 48_000_000
-TOTAL_BYTES = 54_000_000
+SAMPLES_PER_REFILL = 1_500_000
+REFILL_NS = 25_000_000
+LEGACY_RECEIPT = "spf.rooftop-continuous-id-verification/v1"
 NEXT_GAIN_MODE = {"manual": "slow_attack", "slow_attack": "manual"}
 PLAN_PAIRS = tuple((ch, mode) for ch in range(1, 5) for mode in NEXT_GAIN_MODE)
+UNIFORM_CHANNEL = "independent-channel-v1"
+BALANCED_PAIRS = "balanced-pairs-v1"
+FIXED_XYZ = "fixed-channel-2-xyz-v1"
+PAIRED_XYZ = "paired-channel-2-xyz-v1"
+TRIPLET_XYZ = "triplet-channel-2-xyz-v1"
+XYZ_PROFILES = (
+    (XYZ_IF_HZ, SECOND_XYZ_RF_BANDWIDTH_HZ),
+    (DIRECT_XYZ_IF_HZ, SECOND_XYZ_RF_BANDWIDTH_HZ),
+    (DIRECT_XYZ_IF_HZ, TIGHT_XYZ_RF_BANDWIDTH_HZ),
+)
+WINDOWS_MS = (200, 400, 1000)
+WINDOWS_PER_TRIPLET = 3
 
 
-def assignment(plan_id, ordinal):
-    """Order all eight pairs by independent hash keys for each block, stable across restarts."""
+def assignment(plan_id, ordinal, selection=BALANCED_PAIRS):
+    """Reproduce a scheduled slot, including in-flight plans from earlier releases."""
+    if selection in (FIXED_XYZ, PAIRED_XYZ, TRIPLET_XYZ):
+        return 2, "manual"
+    if selection == UNIFORM_CHANNEL:
+        # Four channels divide the hash range exactly. A fresh draw for each
+        # observation permits consecutive repeats, including within the same triplet.
+        draw = hashlib.sha256(f"channel-v1/{plan_id}/{ordinal}".encode()).digest()[0]
+        flip = hashlib.sha256(f"gain-v1/{plan_id}/{ordinal // 2}".encode()).digest()[0]
+        return 1 + (draw & 3), ("manual", "slow_attack")[(flip ^ ordinal) & 1]
+    if selection != BALANCED_PAIRS:
+        raise ValueError("unknown rooftop channel selection method")
     block, offset = divmod(ordinal, len(PLAN_PAIRS))
 
     def key(pair):
@@ -69,10 +103,10 @@ def set_control(root, enabled, minutes=None):
     return doc
 
 
-def enabled(root, now):
+def enabled(root, now, *, headroom_ns=0):
     control = read_control(root)
     end = control["expires_utc_ns"]
-    return control["enabled"] and (end is None or now < end)
+    return control["enabled"] and (end is None or now + headroom_ns < end)
 
 
 def slot_id(utc_ns):
@@ -99,7 +133,17 @@ def publish_directory(stage, target):
     sync_directory(stage.parent)
 
 
-def read_verified(stage, planned_mode, planned_channel=None):
+def read_verified(
+    stage,
+    planned_mode,
+    planned_channel=None,
+    planned_window_ms=None,
+    *,
+    planned_if_hz=None,
+    planned_rf_bandwidth_hz=None,
+):
+    from tools import rooftop_profile400 as profile
+
     receipt = json.loads((stage / "verified.json").read_bytes())
     bracket = json.loads((stage / "host-utc-bracket.json").read_bytes())
     raw_manifest = (stage / "capture.json").read_bytes()
@@ -109,10 +153,23 @@ def read_verified(stage, planned_mode, planned_channel=None):
     if mode not in NEXT_GAIN_MODE or (planned_mode is not None and mode != planned_mode):
         raise ValueError("verified gain mode disagrees with scheduled window")
     actual_if = receipt["actual_if_hz"]
-    channel = channel_from_id_if(actual_if)
-    requested_if = id_if_hz(channel)
+    windows = {LEGACY_RECEIPT: 200, profile.RECEIPT_SCHEMA: 400, direct_proof.SCHEMA: 1000}
+    window_ms = windows.get(receipt.get("schema"))
+    if window_ms is None or (planned_window_ms is not None and window_ms != planned_window_ms):
+        raise ValueError("verified receipt schema disagrees with scheduled window length")
+    channel = 2 if window_ms == 1000 else channel_from_id_if(actual_if)
+    bandwidth = receipt["rf_bandwidth_hz"]
+    if planned_rf_bandwidth_hz is not None and planned_rf_bandwidth_hz != bandwidth:
+        raise ValueError("verified RF bandwidth disagrees with the scheduled window")
+    if window_ms == 1000:
+        requested_if = receipt["requested_if_hz"]
+        second_xyz_tuning(requested_if, bandwidth)
+    else:
+        requested_if = id_if_hz(channel)
     if (
         (planned_channel is not None and channel != planned_channel)
+        or (planned_if_hz is not None and planned_if_hz != requested_if)
+        or type(actual_if) is not int
         or receipt.get("requested_if_hz") != requested_if
         or manifest["configuration"]["requested_if_hz"] != requested_if
         or abs(actual_if - requested_if) > 4  # same RFIC tolerance as the native verifier
@@ -123,6 +180,8 @@ def read_verified(stage, planned_mode, planned_channel=None):
         attested = manifest[key]
         if attested["actual_if_hz"] != actual_if:
             raise ValueError("pre/post RFIC IF readback disagrees with the capture receipt")
+        if window_ms == 1000 and attested.get("rf_bandwidth_hz") != bandwidth:
+            raise ValueError("pre/post RFIC bandwidth disagrees with the capture receipt")
         gain = attested["hardware_gain_db"]
         if (
             attested["gain_mode"] != mode
@@ -132,32 +191,73 @@ def read_verified(stage, planned_mode, planned_channel=None):
         ):
             raise ValueError("pre/post RFIC gain readback disagrees with the capture receipt")
         gains.append(gain)
+    science_frames = window_ms // 25
+    count = science_frames * SAMPLES_PER_REFILL
+    cfg = manifest["configuration"]
+    if window_ms == 400 and (
+        manifest.get("schema") != profile.CAPTURE_SCHEMA
+        or cfg != receipt.get("configuration")
+        or cfg.get("window_ms") != window_ms
+        or cfg.get("refill_us") != 25_000
+        or cfg.get("samples_per_frame") != SAMPLES_PER_REFILL
+        or cfg.get("requested_dma_buffers") != 8
+        or receipt.get("requested_dma_buffers") != 8
+        or receipt["witness"]["first_sample_sequence"] != receipt["end_sample_sequence"]
+    ):
+        raise ValueError("unexpected 400 ms profile geometry or exclusive-end witness")
     required = dict(
-        schema="spf.rooftop-continuous-id-verification/v1",
         verified=True,
         serial=trial.roof.SERIAL,
         sample_rate_hz=60_000_000,
-        rf_bandwidth_hz=56_000_000,
-        frames=8,
-        acquired_frames=9,
-        samples_per_rx=12_000_000,
-        iq_bytes=SCIENCE_BYTES,
-        whole_capture_iq_bytes=TOTAL_BYTES,
-        payload_counter_interval_bracketed=True,
-        sealed_before_download=True,
-        consecutive_hardware_counters=True,
-        no_observed_overrun=True,
-        rx_restored=True,
+        rf_bandwidth_hz=bandwidth if window_ms == 1000 else SECOND_XYZ_RF_BANDWIDTH_HZ,
+        frames=science_frames,
+        acquired_frames=science_frames + 1,
+        samples_per_rx=count,
+        iq_bytes=count * 4,
         source_capture_sha256=digest,
     )
-    if any(receipt.get(k) != v for k, v in required.items()) or receipt.get("manual_gain_db") != (
-        30 if mode == "manual" else None
-    ):
+    if window_ms == 1000:
+        witness = receipt["witness"]
+        if (
+            manifest.get("schema") != DIRECT_CAPTURE_SCHEMA
+            or cfg != receipt.get("configuration")
+            or cfg.get("serial") != trial.roof.SERIAL
+            or cfg.get("uri") != f"ip:{trial.roof.HOST}"
+            or any(
+                cfg.get(k) != v
+                for k, v in direct_proof.expected_profile(requested_if, bandwidth).items()
+            )
+            or witness["first_sample_sequence"] != receipt["end_sample_sequence"]
+            or witness["iq_bytes"] != SAMPLES_PER_REFILL * 4
+            or manifest["restoration"]["verified"] is not True
+        ):
+            raise ValueError("unexpected one-second direct profile or exclusive-end witness")
+        required.update(
+            uri=cfg["uri"],
+            gain_mode="manual",
+            hardware_gain_db=30,
+            missing_samples=0,
+            gap_boundaries=0,
+        )
+    else:
+        required.update(
+            whole_capture_iq_bytes=(count + SAMPLES_PER_REFILL) * 4,
+            payload_counter_interval_bracketed=True,
+            sealed_before_download=True,
+            consecutive_hardware_counters=True,
+            no_observed_overrun=True,
+            rx_restored=True,
+        )
+        if window_ms == 400 and cfg.get("manual_gain_db") != 30:
+            raise ValueError("unexpected 400 ms profile manual setpoint")
+        if window_ms == 200:
+            required.update(manual_gain_db=30 if mode == "manual" else None)
+    if any(receipt.get(k) != v for k, v in required.items()):
         raise ValueError("verified receipt disagrees with scheduled radio, gain, timing or size")
     if (
         bracket["source_capture_sha256"] != digest
         or bracket["after_acquisition_close_utc_ns"] <= bracket["before_arm_utc_ns"]
-        or receipt["end_sample_sequence"] - receipt["first_sample_sequence"] != 12_000_000
+        or receipt["end_sample_sequence"] - receipt["first_sample_sequence"] != count
     ):
         raise ValueError("host bracket or sample interval disagrees with the verified capture")
     return digest, receipt, bracket, gains
@@ -172,17 +272,35 @@ class SchedulePaused(RuntimeError):
 
 
 @contextmanager
-def open_backend(work, prepare):
-    bench, verify, radio = trial.roof.rooftop_release()
-    if (
-        hashlib.sha256(Path(verify.__file__).read_bytes()).hexdigest()
-        != trial.roof.CHANNEL_EXTENDED_SHA256["verify"]
-    ):
-        raise ValueError("expected the channel 1–4 v0.65 continuous-burst recorder and verifier")
+def open_backend(work, prepare, *, window_ms=400):
+    from tools import rooftop_profile400 as profile
+
+    if window_ms == 1000:
+        from tools import fixed_xyz_second as second
+
+        bench, _, radio, _ = second.load_station(second.DIRECT_TOOLS, "rooftop")
+    elif window_ms == 400:
+        from pluto_plus.hardware.preflight import verify_metadata_runtime
+
+        verify_metadata_runtime(3)
+        scripts = Path(os.environ.get("PLUTO_V065_PROFILE_SCRIPTS", profile.HOST_TOOLS))
+        bench, verify, _, api, _ = profile.load_tools(scripts)
+    elif window_ms == 200:
+        bench, verify, radio = trial.roof.rooftop_release()
+        if (
+            hashlib.sha256(Path(verify.__file__).read_bytes()).hexdigest()
+            != trial.roof.CHANNEL_EXTENDED_SHA256["verify"]
+        ):
+            raise ValueError(
+                "expected the channel 1–4 v0.65 continuous-burst recorder and verifier"
+            )
+    else:
+        raise ValueError(f"unsupported rooftop window: {window_ms} ms")
     ledger = work / "budget.json"
-    prior = work / "prior-50-verified.json"
     bench.initialize(ledger, check_automation=False)
-    write_json(prior, verify.verify_capture(trial.BASELINE))
+    if window_ms != 1000:
+        prior = profile.prior_path(ledger) if window_ms == 400 else work / "prior-50-verified.json"
+        write_json(prior, verify.verify_capture(trial.BASELINE))
 
     @contextmanager
     def guard(path, *, seconds):
@@ -209,7 +327,29 @@ def open_backend(work, prepare):
                 attempt.update(ended_utc=bench.utc(), ended_monotonic_ns=time.monotonic_ns())
                 bench.save(path, doc)
 
-    def single(stage, mode, channel):
+    def single(
+        stage,
+        mode,
+        channel,
+        *,
+        requested_if_hz=XYZ_IF_HZ,
+        rf_bandwidth_hz=SECOND_XYZ_RF_BANDWIDTH_HZ,
+    ):
+        if window_ms == 1000:
+            return second.record_scheduled(
+                stage,
+                ledger,
+                bench,
+                radio,
+                guard,
+                mode=mode,
+                channel=channel,
+                requested_if_hz=requested_if_hz,
+                rf_bandwidth_hz=rf_bandwidth_hz,
+            )
+        if window_ms == 400:
+            config = profile.qualified_profile(api, id_if_hz(channel), mode)
+            return profile.record_profile(stage, ledger, config, bench, api, guard)
         capture = partial(
             radio._capture_reference,
             reference_lo_hz=id_if_hz(channel),
@@ -248,16 +388,32 @@ def window_rows(at_ns, first_gain_mode=None, *, plan=None):
         else ("manual", "manual", "manual")
     )
     rows = []
+    window_ms = plan.get("window_ms", 200) if plan else 200
     for index, mode in enumerate(modes, 1):
         channel = 2  # all workers predating the randomized plan used the channel 2 marker IF.
         provenance = {}
+        xyz_if = XYZ_IF_HZ
+        bandwidth = SECOND_XYZ_RF_BANDWIDTH_HZ
         if plan and "plan_id" in plan:
             ordinal = plan["first_ordinal"] + index - 1
-            channel, mode = assignment(plan["plan_id"], ordinal)
+            selection = plan.get("channel_selection", BALANCED_PAIRS)
+            channel, mode = assignment(plan["plan_id"], ordinal, selection)
+            if selection == PAIRED_XYZ:
+                # Alternation survives triplet, restart and retry boundaries using the persisted
+                # ordinal. Randomize which arm starts each independent station plan.
+                first = hashlib.sha256(f"xyz-v1/{plan['plan_id']}".encode()).digest()[0]
+                xyz_if = DIRECT_XYZ_IF_HZ if (first ^ ordinal) & 1 else XYZ_IF_HZ
+            elif selection == TRIPLET_XYZ:
+                # One of each per triplet. Rotate the first arm between triplets so that
+                # every tuning occupies each capture position once over three triplets.
+                first = hashlib.sha256(f"xyz-triplet-v1/{plan['plan_id']}".encode()).digest()[0]
+                triplet = plan["first_ordinal"] // WINDOWS_PER_TRIPLET
+                xyz_if, bandwidth = XYZ_PROFILES[(first + triplet + ordinal) % len(XYZ_PROFILES)]
             provenance = dict(
                 plan_id=plan["plan_id"],
                 plan_ordinal=ordinal,
                 plan_start_utc_ns=plan["plan_start_utc_ns"],
+                channel_selection=selection,
             )
         rows.append(
             dict(
@@ -269,9 +425,18 @@ def window_rows(at_ns, first_gain_mode=None, *, plan=None):
                 attempts=0,
                 rejected_overflows=0,
                 planned_channel=channel,
-                planned_if_hz=id_if_hz(channel),
+                planned_if_hz=xyz_if if window_ms == 1000 else id_if_hz(channel),
                 planned_gain_mode=mode,
                 planned_manual_gain_db=30 if mode == "manual" else None,
+                planned_window_ms=window_ms,
+                **(
+                    dict(
+                        planned_tuning=second_xyz_tuning(xyz_if, bandwidth),
+                        planned_rf_bandwidth_hz=bandwidth,
+                    )
+                    if window_ms == 1000
+                    else {}
+                ),
                 **provenance,
             )
         )
@@ -340,27 +505,104 @@ def wait_for_cadence(root, clock, monotonic, boot, sleep):
     return enabled(root, clock())
 
 
-def evidence(stage, planned_mode, planned_channel, previous=None):
-    digest, receipt, bracket, gains = read_verified(stage, planned_mode, planned_channel)
+def analysis_pacing(root, now_ns, max_unpublished, max_analysis_age_s):
+    names = publication.unpublished_names(root)
+    oldest = names[0] if names else None
+    age = None
+    if oldest:
+        scheduled = datetime.strptime(oldest[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        age = max(0, now_ns // SECOND - int(scheduled.timestamp()))
+    counts = dict(pending=0, analyzing=0, retry_delayed=0, retry_ready=0)
+    next_retry = None
+    for name in names:
+        job = publication.job_state(root / "work" / f"{name}.json")
+        if job.get("status") == "analyzing":
+            counts["analyzing"] += 1
+        elif job.get("status") == "analysis_failed":
+            retry = job.get("retry_after_s", 0)
+            if retry > now_ns / SECOND:
+                counts["retry_delayed"] += 1
+                next_retry = retry if next_retry is None else min(retry, next_retry)
+            else:
+                counts["retry_ready"] += 1
+        else:
+            counts["pending"] += 1
+    reasons = []
+    if max_unpublished is not None and len(names) + WINDOWS_PER_TRIPLET > max_unpublished:
+        reasons.append("insufficient_analysis_capacity")
+    if max_analysis_age_s is not None and age is not None and age >= max_analysis_age_s:
+        reasons.append("oldest_unpublished_overdue")
+    state = dict(
+        schema="leo.rooftop-analysis-pacing/v1",
+        checked_utc_ns=now_ns,
+        status="deferred" if reasons else "admitted",
+        reasons=reasons,
+        unpublished=len(names),
+        **counts,
+        oldest_recording=oldest,
+        oldest_scheduled_age_s=age,
+        next_retry_utc_s=next_retry,
+        reserved_windows=WINDOWS_PER_TRIPLET,
+        max_unpublished=max_unpublished,
+        max_analysis_age_s=max_analysis_age_s,
+    )
+    write_json(root / "pacing.json", state)
+    return state
+
+
+def evidence(
+    stage,
+    planned_mode,
+    planned_channel,
+    previous=None,
+    *,
+    planned_window_ms=None,
+    planned_if_hz=None,
+    planned_rf_bandwidth_hz=None,
+):
+    digest, receipt, bracket, gains = read_verified(
+        stage,
+        planned_mode,
+        planned_channel,
+        planned_window_ms,
+        planned_if_hz=planned_if_hz,
+        planned_rf_bandwidth_hz=planned_rf_bandwidth_hz,
+    )
     before, after = bracket["before_arm_utc_ns"], bracket["after_acquisition_close_utc_ns"]
+    window_ms = receipt["frames"] * 25
     gap_bracket = None
     if previous:
-        # Physical science start lies between the pre-arm callback and close minus 225 ms.
-        # Each finite acquisition includes 200 ms of science and a 25 ms tail witness.
+        # Bound current science start minus previous science end. Each capture has
+        # one 25 ms witness following its own science interval.
         gap_bracket = [
-            max(0, before - previous["after_acquisition_close_utc_ns"] + 25_000_000),
-            after - previous["before_arm_utc_ns"] - 425_000_000,
+            max(0, before - previous["after_acquisition_close_utc_ns"] + REFILL_NS),
+            after
+            - previous["before_arm_utc_ns"]
+            - (window_ms + previous.get("window_ms", 200)) * 1_000_000
+            - REFILL_NS,
         ]
         if gap_bracket[1] < gap_bracket[0]:
             gap_bracket = None  # host UTC bounds do not establish this separation
     return dict(
         capture_manifest_sha256=digest,
         capture_mode="independent",
-        channel=channel_from_id_if(receipt["actual_if_hz"]),
+        window_ms=window_ms,
+        science_samples=receipt["samples_per_rx"],
+        science_bytes=receipt["iq_bytes"],
+        whole_capture_iq_bytes=(receipt["samples_per_rx"] + SAMPLES_PER_REFILL) * 4,
+        channel=2 if window_ms == 1000 else channel_from_id_if(receipt["actual_if_hz"]),
+        **(
+            dict(
+                tuning=second_xyz_tuning(receipt["requested_if_hz"], receipt["rf_bandwidth_hz"]),
+                rf_bandwidth_hz=receipt["rf_bandwidth_hz"],
+            )
+            if window_ms == 1000
+            else {}
+        ),
         requested_if_hz=receipt["requested_if_hz"],
         actual_if_hz=receipt["actual_if_hz"],
         gain_mode=receipt["gain_mode"],
-        manual_gain_db=receipt.get("manual_gain_db"),
+        manual_gain_db=gains[0] if receipt["gain_mode"] == "manual" else None,
         gain_before_db=gains[0],
         gain_after_db=gains[1],
         previous_gap_samples=None,
@@ -382,10 +624,16 @@ def restoration_uncertain(stage):
     if doc.get("cleanup_errors"):
         return True
     restore = doc.get("restoration")
+    if doc.get("schema") == DIRECT_CAPTURE_SCHEMA and "before" in doc:
+        return (restore or {}).get("verified") is not True or not doc.get(
+            "context_closed_monotonic_ns"
+        )
     return restore is not None and restore.get("verified") is not True
 
 
 def acquire(root, work, rows, backend, prepare, sleep):
+    from tools import rooftop_profile400 as profile
+
     handoff = {}
     with backend(work, prepare) as single:
         for row in rows:
@@ -396,13 +644,29 @@ def acquire(root, work, rows, backend, prepare, sleep):
                     state_path(root, row),
                     row,
                     "capturing",
-                    "Acquiring independent 200 ms",
+                    f"Acquiring independent {row['planned_window_ms']} ms",
                     attempts=attempt,
                 )
                 try:
-                    single(stage, row["planned_gain_mode"], row["planned_channel"])
+                    tuning = (
+                        dict(
+                            requested_if_hz=row["planned_if_hz"],
+                            rf_bandwidth_hz=row["planned_rf_bandwidth_hz"],
+                        )
+                        if row["planned_window_ms"] == 1000
+                        else {}
+                    )
+                    single(stage, row["planned_gain_mode"], row["planned_channel"], **tuning)
+                except SchedulePaused as exc:
+                    # The native ledger rechecks authorization before opening the radio.
+                    _update(state_path(root, row), row, "skipped", str(exc), attempts=attempt - 1)
+                    raise
                 except OSError as exc:
-                    if not stage.is_dir() or not trial.rejected_overflow(exc, stage):
+                    if row["planned_window_ms"] in (400, 1000):
+                        rejected = isinstance(exc, profile.RestoredOverflow)
+                    else:
+                        rejected = stage.is_dir() and trial.rejected_overflow(exc, stage)
+                    if not rejected:
                         raise
                     _update(
                         state_path(root, row),
@@ -424,6 +688,9 @@ def acquire(root, work, rows, backend, prepare, sleep):
                         row["planned_gain_mode"],
                         row["planned_channel"],
                         previous and previous["fields"],
+                        planned_window_ms=row["planned_window_ms"],
+                        planned_if_hz=row.get("planned_if_hz"),
+                        planned_rf_bandwidth_hz=row.get("planned_rf_bandwidth_hz"),
                     )
                     handoff[str(row["window_index"])] = dict(stage=stage.name, fields=fields)
                     write_json(work / "handoff.json", handoff)
@@ -456,6 +723,9 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
                         row["planned_gain_mode"],
                         row["planned_channel"],
                         previous and previous["fields"],
+                        planned_window_ms=row["planned_window_ms"],
+                        planned_if_hz=row.get("planned_if_hz"),
+                        planned_rf_bandwidth_hz=row.get("planned_rf_bandwidth_hz"),
                     )
                 except (ValueError, KeyError, OSError):
                     pass
@@ -467,15 +737,27 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
             fields = entry["fields"]
             stage = target if target.exists() else work / entry["stage"]
             digest, receipt, _, _ = read_verified(
-                stage, row["planned_gain_mode"], row["planned_channel"]
+                stage,
+                row["planned_gain_mode"],
+                row["planned_channel"],
+                row["planned_window_ms"],
+                planned_if_hz=row.get("planned_if_hz"),
+                planned_rf_bandwidth_hz=row.get("planned_rf_bandwidth_hz"),
             )
             if digest != fields["capture_manifest_sha256"]:
                 raise ValueError("published capture disagrees with prepared handoff")
             fields.update(
-                channel=channel_from_id_if(receipt["actual_if_hz"]),
+                channel=row["planned_channel"],
                 requested_if_hz=receipt["requested_if_hz"],
                 actual_if_hz=receipt["actual_if_hz"],
             )
+            if row["planned_window_ms"] == 1000:
+                fields.update(
+                    tuning=second_xyz_tuning(
+                        receipt["requested_if_hz"], receipt["rf_bandwidth_hz"]
+                    ),
+                    rf_bandwidth_hz=receipt["rf_bandwidth_hz"],
+                )
             if not target.exists():
                 publish_directory(stage, target)
             _update(path, row, "verified", "Verified science and tail witness", **fields)
@@ -518,13 +800,29 @@ def capture_slot(
     root,
     station_lock=RADIO_LOCK,
     *,
-    backend=open_backend,
+    backend=None,
+    window_ms=400,
+    second_tunings="current",
+    max_unpublished=None,
+    max_analysis_age_s=None,
     clock=time.time_ns,
     monotonic=time.monotonic_ns,
     sleep=time.sleep,
     disk_usage=shutil.disk_usage,
     boot_id=None,
 ):
+    if window_ms not in WINDOWS_MS:
+        raise ValueError(f"unsupported rooftop window: {window_ms} ms")
+    if second_tunings not in ("current", "balanced", "balanced-three") or (
+        second_tunings != "current" and window_ms != 1000
+    ):
+        raise ValueError("balanced XYZ tuning is available only for one-second windows")
+    if max_unpublished is not None and max_unpublished < WINDOWS_PER_TRIPLET:
+        raise ValueError("max-unpublished must leave room for a complete triplet")
+    if max_analysis_age_s is not None and max_analysis_age_s < 1:
+        raise ValueError("max-analysis-age-s must be positive")
+    if backend is None:
+        backend = partial(open_backend, window_ms=window_ms)
     root.mkdir(parents=True, exist_ok=True)
     try:
         local_lock = lock(root / ".capture.lock", wait=False)
@@ -547,10 +845,19 @@ def capture_slot(
         if not enabled(root, clock()) or not wait_for_cadence(root, clock, monotonic, boot, sleep):
             return {"status": "paused"}
         at_ns = clock()
+        if max_unpublished is not None or max_analysis_age_s is not None:
+            pacing = analysis_pacing(root, at_ns, max_unpublished, max_analysis_age_s)
+            if pacing["status"] == "deferred":
+                return pacing
         for folder in ("states", "recordings", "attempts"):
             (root / folder).mkdir(exist_ok=True)
         previous = read_cadence(root) or {}
-        plan = dict(scheduled_utc_ns=at_ns)
+        selection = FIXED_XYZ if window_ms == 1000 else UNIFORM_CHANNEL
+        if second_tunings == "balanced":
+            selection = PAIRED_XYZ
+        elif second_tunings == "balanced-three":
+            selection = TRIPLET_XYZ
+        plan = dict(scheduled_utc_ns=at_ns, channel_selection=selection, window_ms=window_ms)
         if "plan_id" in previous:
             plan.update(
                 plan_id=previous["plan_id"],
@@ -564,7 +871,7 @@ def capture_slot(
             return summarize([json.loads(state_path(root, row).read_bytes()) for row in rows])
         work = root / "attempts" / rows[0]["cycle_id"]
         write_json(cursor, plan)
-        if disk_usage(root).free < RESERVE + 6 * TOTAL_BYTES:
+        if disk_usage(root).free < RESERVE + 6 * (window_ms // 25 + 1) * SAMPLES_PER_REFILL * 4:
             return finish(
                 root, plan, "skipped", "Bulk storage reserve reached", clock, monotonic, boot
             )
@@ -573,8 +880,9 @@ def capture_slot(
             _update(state_path(root, row), row, "capturing", "Waiting for station radio lock")
 
         def prepare():
-            if not enabled(root, clock()):
-                raise SchedulePaused("Schedule paused or bounded run expired")
+            headroom = GUARD_SECONDS * SECOND if window_ms == 1000 else 0
+            if not enabled(root, clock(), headroom_ns=headroom):
+                raise SchedulePaused("Schedule paused or insufficient capture time before expiry")
 
         status, detail = "failed", "Capture ended before the window verified"
         try:
@@ -606,16 +914,57 @@ def main():
     commands.add_parser("pause")
     commands.add_parser("status")
     runner = commands.add_parser("capture")
+    runner.add_argument("--window-ms", type=int, choices=WINDOWS_MS, default=400)
+    runner.add_argument(
+        "--second-tunings",
+        choices=("current", "balanced", "balanced-three"),
+        default="current",
+        help="Use a fixed reference, alternate centers, or capture three profiles per triplet",
+    )
     runner.add_argument("--station-lock", type=Path, default=RADIO_LOCK)
+    runner.add_argument(
+        "--max-unpublished", type=int, help="Maximum outstanding bursts including this triplet"
+    )
+    runner.add_argument(
+        "--max-analysis-age-s", type=int, help="Defer when the oldest unpublished burst is this old"
+    )
+    second = commands.add_parser(
+        "fixed-xyz-1s", help="capture and decode a fixed channel 2 XYZ window"
+    )
+    second.add_argument("directory", type=Path, help="new run directory on writable storage")
+    second.add_argument("--station", choices=("development", "rooftop"), default="development")
+    second.add_argument("--windows", type=int, choices=range(1, 5), default=1)
+    second.add_argument("--max-attempts", type=int, choices=range(1, 4), default=2)
+    second.add_argument("--host-tools", type=Path, help="staged v065-direct directory")
     args = parser.parse_args()
     if args.root.resolve().is_relative_to("/mnt/qnap01"):
         parser.error("QNAP recordings are read-only")
     if args.root.resolve().is_relative_to("/srv/bulk") and not Path("/srv/bulk").is_mount():
         parser.error("bulk storage is not mounted")
-    if args.command == "capture":
-        result = capture_slot(args.root, args.station_lock)
+    if args.command == "fixed-xyz-1s":
+        from tools.fixed_xyz_second import DIRECT_TOOLS, collect
+
+        result = collect(
+            args.directory,
+            station=args.station,
+            windows=args.windows,
+            max_attempts=args.max_attempts,
+            host_tools=args.host_tools or DIRECT_TOOLS,
+        )
+    elif args.command == "capture":
+        result = capture_slot(
+            args.root,
+            args.station_lock,
+            window_ms=args.window_ms,
+            second_tunings=args.second_tunings,
+            max_unpublished=args.max_unpublished,
+            max_analysis_age_s=args.max_analysis_age_s,
+        )
     elif args.command == "status":
         result = {**read_control(args.root), "active": enabled(args.root, time.time_ns())}
+        pacing = args.root / "pacing.json"
+        if pacing.is_file():
+            result["last_analysis_pacing_check"] = json.loads(pacing.read_bytes())
     else:
         result = set_control(args.root, args.command == "arm", getattr(args, "minutes", None))
     print(json.dumps(result), flush=True)

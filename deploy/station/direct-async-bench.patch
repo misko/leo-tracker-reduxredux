@@ -1,0 +1,13 @@
+--- a/bench.py
++++ b/bench.py
+@@ -170,8 +170,8 @@
+ def reserve(document, seconds, now_ns, boot_id):
+     if document.get("closed_utc"):
+         raise RuntimeError("bench collection is closed")
+-    if not math.isfinite(seconds) or not 0 < seconds <= 1:
+-        raise ValueError("each burst must be bounded to at most one second")
++    if not math.isfinite(seconds) or not 0 < seconds <= 44:
++        raise ValueError("each streaming worker reserves up to its hardware/cleanup deadline")
+     if (
+         document.get("schema"),
+         document.get("host"),

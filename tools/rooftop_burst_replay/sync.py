@@ -18,7 +18,7 @@ from fine_sync_fractional import (  # noqa: E402
     powers,
 )
 from fit_clock import DELAYS, RATE, SPS, TICK, inputs  # noqa: E402
-from wide_clock import clocks, marker_aperture, preambles, wide  # noqa: E402
+from wide_clock import clocks, marker_aperture, preambles, source_aperture, wide  # noqa: E402, F401
 
 
 def slot_grid(samples, period, length):
@@ -143,7 +143,7 @@ def refine_track(
     return track
 
 
-def _acquire(iq, source, diagnostics):
+def _acquire(iq, source, diagnostics, block_cache=None):
     if source["sample_rate_hz"] != RATE or not np.iscomplexobj(iq) or iq.ndim != 1:
         raise ValueError("expected one native 60 MS/s complex IQ stream")
     details = None
@@ -160,7 +160,12 @@ def _acquire(iq, source, diagnostics):
             wrong_lag_samples=ARM_SPECS["wrong_lag"][1],
         )
         details["clock"] = {}
-    seeds, wrong = preambles(iq, source["center_hz"], diagnostics=details)
+    profile = {"channel": source["channel"]} if "tuning" in source else {}
+    if "rf_bandwidth_hz" in source:
+        profile["rf_bandwidth_hz"] = source["rf_bandwidth_hz"]
+    if block_cache is not None:
+        profile.update(block_cache=block_cache, origin=source["first_sample_sequence"])
+    seeds, wrong = preambles(iq, source["center_hz"], diagnostics=details, **profile)
     groups = clocks(seeds, diagnostics=details["clock"] if details is not None else None)
     if details is not None:
         details["target"]["refined_pairs"] = len(seeds)
@@ -179,11 +184,13 @@ def acquisition_diagnostics(iq, source):
     return _acquire(iq, source, True)[3]
 
 
-def recover(iq, source, *, diagnostics=False):
+def recover(iq, source, *, diagnostics=False, direct=None, block_cache=None):
     """Run blind acquisition directly on native complex IQ. Source is its verified receipt."""
-    seeds, wrong, groups, details = _acquire(iq, source, diagnostics)
+    seeds, wrong, groups, details = _acquire(iq, source, diagnostics, block_cache)
+    if direct is not None:
+        direct.update(target=seeds, wrong_lag=wrong)
     by_sample = {r["sample_index"]: r for r in seeds}
-    arc = marker_aperture(source["center_hz"])
+    arc = source_aperture(source)
     templates = [
         t / np.linalg.norm(t)
         for t in wide.sync_templates(wide.axis_model("X")[1], arc.center_bin, arc.width)

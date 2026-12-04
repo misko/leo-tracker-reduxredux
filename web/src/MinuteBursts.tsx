@@ -2,36 +2,70 @@ import { useEffect, useState } from "react";
 import {decibels, MinuteQuality, type BurstQuality} from "./MinuteQuality";
 import {MinuteMotion, type MotionClock, type MotionSummary} from "./MinuteMotion";
 import {MinuteVelocity, type VelocityClock, type VelocitySummary} from "./MinuteVelocity";
+import {MinuteRecovery, type RecoverySummary} from "./MinuteRecovery";
+import {MinuteDonorContext, type DonorContext} from "./MinuteDonorContext";
+import {MinuteFullsamp, type FullsampSummary} from "./MinuteFullsamp";
+import {fullDuration, MinuteProfile, xyzTuning, type Profile} from "./MinuteProfile";
+import {MinuteBitSupport, type ZBitMasks} from "./MinuteBitSupport";
 import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
+const diagnosticPlots = [
+  ["full--fullsamp05-fusion.png", "Upper-sign fusion"],
+  ["full--fullsamp05-motion.png", "Motion signs"],
+  ["full--fullsamp05-windows.png", "Window sizes and overlap"],
+  ["full--fullsamp05-peers.png", "Overlapping clocks"],
+  ["full--fullsamp05-layout.png", "Record layout and band"],
+  ["full--fullsamp05-assignment.png", "Frame-start assignment"],
+  ["full--fullsamp04-timing.png", "Added frame starts"],
+  ["full--fullsamp04-confidence.png", "Bit confidence and coverage"],
+  ["full--fullsamp04-direct.png", "Direct XYZ signs"],
+  ["full--signal-visibility.png", "Signal visibility"],
+  ["full--models-and-orbit.png", "Velocity and drift"],
+  ["full--curvature-vs-fleet.png", "Timing and fleet acceleration"],
+  ["full--carrier-doppler.png", "CFO and Doppler"],
+  ["full--frame-stretch.png", "Frame stretch"],
+  ["buffer-timeline.png", "Buffer timeline"],
+] as const;
 type Row = {
   id: string; scheduled_utc_ns: number; status: string; attempts: number; message?: string | null;
   clock_count?: number; accepted_frames?: number; eligible_frames?: number; confirmed_ids?: number[]; stable_x_bits?: number;
   cycle_id?: string | null; window_index?: number | null; capture_mode?: string | null;
   channel?: number | null; planned_channel?: number | null;
+  tuning?: string | null; planned_tuning?: string | null; actual_if_hz?: number | null; planned_if_hz?: number | null;
+  rf_bandwidth_hz?: number | null; planned_rf_bandwidth_hz?: number | null;
   gain_mode?: string | null; manual_gain_db?: number | null;
   planned_gain_mode?: string | null; planned_manual_gain_db?: number | null;
   previous_gap_samples?: number | null; previous_gap_host_bracket_ns?: [number,number] | null;
   quality?: BurstQuality | null;
   xy_motion?: MotionSummary;
   velocity_prior?: VelocitySummary;
+  recovery?: RecoverySummary;
+  fullsamp?: FullsampSummary;
+  profile?: Profile;
 };
-type Schedule = {active: boolean; enabled: boolean; expires_utc_ns: number | null};
+type PacingCheck = {
+  checked_utc_ns: number; status: "admitted" | "deferred"; reasons: string[];
+  unpublished: number; pending: number; analyzing: number; retry_delayed: number; retry_ready: number;
+  oldest_scheduled_age_s: number | null; max_analysis_age_s: number | null; max_unpublished: number | null;
+};
+type Schedule = {active: boolean; enabled: boolean; expires_utc_ns: number | null; last_analysis_pacing_check?: PacingCheck};
 type Page = {items: Row[]; next_before: string | null; schedule: Schedule | null};
 type Artifact = {name: string; label: string; kind: string};
 type Clock = MotionClock & VelocityClock & {accepted_frames: number; eligible_frames: number;
   stable_bits: {bit: number; value: number}[]};
 type Detail = Row & {
+  z_bit_masks?: ZBitMasks;
+  donor_context?: DonorContext;
   capture_state?: {attempts?: number; rejected_overflows?: number; gain_before_db?: number | null; gain_after_db?: number | null};
-  report: {artifacts: Artifact[]; clocks: Clock[]; xy_motion?: MotionSummary; velocity_prior?: VelocitySummary} | null;
+  report: {artifacts: Artifact[]; clocks: Clock[]; xy_motion?: MotionSummary; velocity_prior?: VelocitySummary; recovery?: RecoverySummary; fullsamp?: FullsampSummary} | null;
   recording: {sample_rate_hz: number; actual_if_hz: number; rf_bandwidth_hz: number; samples_per_rx: number;
     iq_bytes: number; gain_mode: string; science_files: string[]; witness_file: string} | null;
 };
 const states: Record<string, string> = {
   capturing: "Capturing", pending_analysis: "Awaiting analysis", analyzing: "Analyzing",
   analysis_failed: "Analysis failed", no_clock: "No frame clock", analyzed: "Analyzed",
-  failed: "Capture failed", skipped: "Skipped",
+  failed: "Capture failed", skipped: "Skipped", measured: "Measured", insufficient_data: "Insufficient payload evidence",
 };
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const dateFormat = new Intl.DateTimeFormat(undefined, {timeZone: localZone, month: "short", day: "numeric", year: "numeric"});
@@ -46,6 +80,8 @@ function gainLabel(mode?: string | null, manual?: number | null) {
 }
 
 function historyResult(row: Row) {
+  if (row.recovery?.additional_clocks) return "Folded clock · corroborated";
+  if (row.recovery?.status === "timing_only") return "Folded timing only";
   if (row.status === "no_clock" && row.quality?.seed_pairs != null) {
     return row.quality.seed_pairs > 0 ? "Pairs · no clock" : "No qualifying pairs";
   }
@@ -98,15 +134,30 @@ export function MinuteBursts() {
   const velocityPlot = velocityClock ? `clock-${String(velocityClock.clock).padStart(2,"0")}-velocity-bits.png` : "velocity-bits.png";
   const motionClock = report?.clocks.find(c => c.xy_motion?.status === "analyzed") ?? report?.clocks[0];
   const motionPlot = motionClock ? `clock-${String(motionClock.clock).padStart(2,"0")}-xy-motion.png` : "xy-motion.png";
+  const primaryDiagnostic = detail?.profile?.views.full.status === "no_clock"
+    ? "full--signal-visibility.png" : detail?.profile?.algorithm_name === "FULLSAMP05"
+    ? "full--fullsamp05-fusion.png" : detail?.profile?.algorithm_name === "FULLSAMP04"
+    ? "full--fullsamp04-timing.png" : "full--models-and-orbit.png";
   const currentPlot = images.find(a => a.name === plot)
+    ?? images.find(a => a.name === primaryDiagnostic)
+    ?? images.find(a => a.name === detail?.profile?.algorithm_comparison?.bits_png)
+    ?? images.find(a => a.name === "window-comparison.png")
+    ?? images.find(a => a.name === report?.fullsamp?.bits_png)
+    ?? images.find(a => a.name.endsWith("-recovery-bits.png"))
     ?? images.find(a => a.name === velocityPlot)
     ?? images.find(a => a.name === motionPlot)
     ?? images.find(a => a.name === "random-linear-fits.png") ?? images[0];
+  const availableDiagnostics = diagnosticPlots.filter(([name]) => images.some(a => a.name === name));
   const schedule = page?.schedule;
+  const pacing = schedule?.last_analysis_pacing_check;
   const attempts = detail?.capture_state?.attempts ?? detail?.attempts;
   const dropped = detail?.capture_state?.rejected_overflows;
   const actualGain = gainLabel(detail?.gain_mode ?? detail?.recording?.gain_mode, detail?.manual_gain_db);
   const plannedGain = gainLabel(detail?.planned_gain_mode, detail?.planned_manual_gain_db);
+  const frequency = detail?.actual_if_hz ?? detail?.recording?.actual_if_hz ?? detail?.planned_if_hz;
+  const verifiedTuning = xyzTuning(detail?.tuning ?? (detail?.profile?.views.full.duration_ms === 1000 ? detail.profile.tuning : null));
+  const tuning = verifiedTuning ?? xyzTuning(detail?.planned_tuning);
+  const bandwidth = detail?.rf_bandwidth_hz ?? detail?.recording?.rf_bandwidth_hz ?? detail?.planned_rf_bandwidth_hz;
   function select(value: string) {
     const loc = new URL(window.location.href);
     if (value) loc.searchParams.set("burst", value); else loc.searchParams.delete("burst");
@@ -114,10 +165,21 @@ export function MinuteBursts() {
     setChosen(value); setPlot("");
   }
   return <main className="minute-bursts">
-    <header><div><h1>Minute bursts</h1><p>Rooftop · 60 MS/s · 3 × 200 ms per cycle · 60 s between cycles</p></div>
+    <header><div><h1>Minute bursts</h1><p>Rooftop · 60 MS/s · 3 bursts per cycle · at least 60 s between cycles</p></div>
       {schedule && <p className="minute-schedule" role="status">{schedule.active
         ? (schedule.expires_utc_ns ? `Running until ${date(schedule.expires_utc_ns)} ${time(schedule.expires_utc_ns)} ${localZone}` : "Running until paused")
         : schedule.enabled ? "Schedule expired" : "Schedule paused"}</p>}</header>
+    {pacing && <section className="minute-pacing" aria-label="Analysis queue at last capture check">
+      <h3>{pacing.status === "deferred" ? "Triplet deferred at last check" : "Triplet admitted at last check"}
+        {pacing.reasons.includes("insufficient_analysis_capacity") && " · queue limit"}
+        {pacing.reasons.includes("oldest_unpublished_overdue") && " · overdue analysis"}</h3>
+      <p><time dateTime={new Date(pacing.checked_utc_ns/1e6).toISOString()}>{date(pacing.checked_utc_ns)} {time(pacing.checked_utc_ns)} {localZone}</time>
+        {" · "}{pacing.unpublished} unpublished · {pacing.pending} pending · {pacing.analyzing} analyzing
+        {" · "}{pacing.retry_delayed + pacing.retry_ready} awaiting retry</p>
+      <p>{pacing.max_unpublished != null && `Queue limit ${pacing.max_unpublished} including the next triplet. `}
+        {pacing.oldest_scheduled_age_s != null && `Oldest unpublished burst ${pacing.oldest_scheduled_age_s} s. `}
+        {pacing.max_analysis_age_s != null && `Age limit ${pacing.max_analysis_age_s} s.`}</p>
+    </section>}
     {listError && <p role="alert">{listError}</p>}
     <div className="minute-layout"><section className="minute-history"><h2>Capture history</h2>
       {page ? <>{page.items.length ? <><p className="minute-zone">{localZone}</p><div className="minute-table-scroll"><table>
@@ -131,19 +193,27 @@ export function MinuteBursts() {
           <th scope="row"><button type="button" onClick={() => select(row.id)} aria-current={row.id === id ? "true" : undefined}
             title={`${date(row.scheduled_utc_ns)} · ${row.id}`}>
             {time(row.scheduled_utc_ns)}{row.window_index ? ` · ${row.window_index}/3` : ""}</button>
-            <small data-status={row.status} title={row.quality?.diagnosis}>{historyResult(row)}</small></th>
+            <small data-status={row.status} title={row.quality?.diagnosis}>{historyResult(row)}</small>
+            {row.fullsamp && <small>{row.fullsamp.algorithm_name}{row.profile && ` · ${fullDuration(row.profile)}`}</small>}</th>
           <td>{row.channel ?? row.planned_channel ?? "—"}
+            {xyzTuning(row.tuning ?? row.planned_tuning) && <small>{xyzTuning(row.tuning ?? row.planned_tuning)}
+              {row.rf_bandwidth_hz != null && ` · ${row.rf_bandwidth_hz / 1e6} MHz`}</small>}
             {row.channel == null && row.planned_channel != null && <small>Planned</small>}</td>
           <td>{gainLabel(row.gain_mode, row.manual_gain_db) ?? gainLabel(row.planned_gain_mode, row.planned_manual_gain_db) ?? "—"}
             {!row.gain_mode && row.planned_gain_mode && <small>Planned</small>}</td>
           <td>{decibels(row.quality?.rf_dbfs)}</td><td>{decibels(row.quality?.preamble_sinr_db)}</td><td>{row.quality?.seed_pairs ?? "—"}</td>
           <td>{row.accepted_frames ?? "—"}</td><td>{row.status === "no_clock" ? "—" : row.stable_x_bits ?? "—"}</td>
-          <td>{(row.velocity_prior ?? row.xy_motion)?.supported_by_clock?.map(c =>
+          <td>{row.fullsamp ? (row.fullsamp.clocks.length ? row.fullsamp.clocks.map(c =>
+            <div key={c.clock}>{row.fullsamp!.clocks.length > 1 && `C${c.clock} · `}
+              {c.motion.axes.X?.supported_bits ?? "—"} / {c.motion.axes.Y?.supported_bits ?? "—"}</div>) : "—")
+            : <>{(row.velocity_prior ?? row.xy_motion)?.supported_by_clock?.map(c =>
             <div key={c.clock} title={`Clock ${c.clock} · ${c.x} supported X positions, ${c.y} supported Y positions`}>
               {(row.clock_count ?? 0) > 1 && `C${c.clock} · `}{c.x} / {c.y}
               {!row.velocity_prior && <small>Upper 27</small>}
-            </div>)}{!(row.velocity_prior ?? row.xy_motion)?.supported_by_clock?.length && "—"}</td>
-          <td>{row.confirmed_ids?.join(", ") || "—"}</td></tr>)}</tbody></table></div>
+            </div>)}{!(row.velocity_prior ?? row.xy_motion)?.supported_by_clock?.length && "—"}</>}</td>
+          <td>{(row.fullsamp ? row.fullsamp.confirmed_ids : row.confirmed_ids)?.join(", ") || "—"}
+            {row.profile && [...new Set([...(row.profile.views.first_half?.confirmed_ids ?? []), ...(row.profile.views.second_half?.confirmed_ids ?? [])])]
+              .filter(n => !row.profile!.views.full.confirmed_ids.includes(n)).map(n => <small key={n}>{n} · half only</small>)}</td></tr>)}</tbody></table></div>
           <p className="minute-table-key">— No value available</p></>
         : <p>No scheduled capture attempts on this page.</p>}
         <nav aria-label="Capture history pages">
@@ -158,6 +228,10 @@ export function MinuteBursts() {
         {detail.channel != null ? <p>Verified channel {detail.channel}
           {detail.planned_channel != null && detail.planned_channel !== detail.channel && ` · planned channel ${detail.planned_channel}`}</p>
           : detail.planned_channel != null && <p>Planned channel {detail.planned_channel}</p>}
+        {tuning && <p>{verifiedTuning ? "Verified tuning" : "Planned tuning"} · {tuning}
+          {frequency != null && ` · ${(frequency / 1e6).toFixed(6)} MHz IF`}
+          {bandwidth != null && ` · ${bandwidth / 1e6} MHz RF bandwidth`}</p>}
+        {detail.tuning === "xyz_direct_49_68" && <p>The guarded bit map uses nominal RF filter edges. The usable passband for this setting has yet to be measured.</p>}
         {(actualGain || plannedGain) && <p>{actualGain ? `Verified gain · ${actualGain}` : `Planned gain · ${plannedGain}`}
           {actualGain && plannedGain && actualGain !== plannedGain && ` · planned ${plannedGain}`}
           {detail.gain_mode === "slow_attack" && detail.capture_state?.gain_before_db != null
@@ -171,14 +245,28 @@ export function MinuteBursts() {
           {dropped != null && ` · ${dropped} dropped for receiver overflow`}</p>}
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
-          {report.velocity_prior
+          <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
+          {detail.profile && <MinuteProfile profile={detail.profile}/>}
+          {report.fullsamp && <MinuteFullsamp result={report.fullsamp}/>}
+          {report.recovery && <MinuteRecovery recovery={report.recovery} actualIf={detail.recording?.actual_if_hz}
+            artifactBase={`${prefix}/artifacts`} artifacts={report.artifacts}/>}
+          {detail.donor_context && <MinuteDonorContext context={detail.donor_context}/>}
+          {report.fullsamp ? report.velocity_prior && <details><summary>FULLSAMP01 comparison</summary>
+            <MinuteVelocity summary={report.velocity_prior} clocks={report.clocks}/></details> : report.velocity_prior
             ? <MinuteVelocity summary={report.velocity_prior} clocks={report.clocks}/>
             : <MinuteMotion summary={report.xy_motion} clocks={report.clocks}/>}
-          {currentPlot && <figure>{images.length > 1 && <label>Plot <select value={currentPlot.name} onChange={e => setPlot(e.target.value)}>
+          {currentPlot && <figure>
+            {availableDiagnostics.length > 0 && <div className="minute-timing-plots" role="group" aria-label="Capture diagnostics">
+              {availableDiagnostics.map(([name, label]) => <button key={name} type="button"
+                aria-pressed={currentPlot.name === name} onClick={() => setPlot(name)}>{label}</button>)}
+              {detail.profile?.views.full.status === "no_clock" &&
+                <p>The full window yielded no frame clock for a carrier or frame-stretch fit.</p>}
+            </div>}
+            {images.length > 1 && <label>Plot <select value={currentPlot.name} onChange={e => setPlot(e.target.value)}>
             {images.map(a => <option key={a.name} value={a.name}>{a.label}</option>)}</select></label>}
             <a href={`${prefix}/artifacts/${encodeURIComponent(currentPlot.name)}`}><img src={`${prefix}/artifacts/${encodeURIComponent(currentPlot.name)}`}
               alt={currentPlot.label} /></a></figure>}</>}
-        {(report || detail.quality?.stages?.length) ? <MinuteQuality quality={detail.quality} result={detail} noClock={detail.status === "no_clock"}/>
+        {detail.profile ? null : (report || detail.quality?.stages?.length) ? <MinuteQuality quality={detail.quality} result={detail} noClock={detail.status === "no_clock"}/>
           : (detail.status === "skipped" || detail.status === "failed") && <p>Acquisition ended before a window verified. RF power, timing, and payload measurements are unavailable.</p>}
         {report && <>
           {report.velocity_prior && report.xy_motion && <details><summary>Upper-27 motion comparison</summary>

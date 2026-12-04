@@ -27,10 +27,11 @@ class IQWindows:
 
 
 class FractionalFields:
-    def __init__(self, raw, pairs, source, directory):
+    def __init__(self, raw, pairs, source, directory, *, receipt=None):
         self.samples = IQWindows(raw)
-        self.arc = wide.marker_aperture(source["center_hz"], *fields.MEASURED_EDGES)
-        receipt = json.loads((directory / "verified.json").read_bytes())
+        self.arc = wide.source_aperture(source, reference_edges=fields.MEASURED_EDGES)
+        if receipt is None:
+            receipt = json.loads((directory / "verified.json").read_bytes())
         stats = receipt["per_frame_statistics"][0]
         self.rails = np.flatnonzero(
             ((pairs == stats["adc_minimum"]) | (pairs == stats["adc_maximum"])).any(axis=1)
