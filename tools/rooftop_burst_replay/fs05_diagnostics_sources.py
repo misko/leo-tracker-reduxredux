@@ -28,11 +28,11 @@ def layout(source, tracks):
             )
     return dict(
         frames=len(cfo),
-        actual_if_hz=source["center_hz"],
-        rf_bandwidth_hz=arc.bandwidth,
+        actual_if_hz=int(source["center_hz"]),
+        rf_bandwidth_hz=int(arc.bandwidth),
         guarded_if_hz=[
-            arc.capture_center + arc.shift + lo + guard,
-            arc.capture_center + arc.shift + hi - guard,
+            float(arc.capture_center + arc.shift + lo + guard),
+            float(arc.capture_center + arc.shift + hi - guard),
         ],
         passband_model=arc.provenance,
         received_cfo_range_hz=[float(cfo.min()), float(cfo.max())] if len(cfo) else [],
@@ -87,7 +87,7 @@ def peer_geometry(source, tracks):
         frames=sum(map(len, measured)),
         bin_ms=20,
         fft_samples=fft,
-        sample_rate_hz=rate,
+        sample_rate_hz=int(rate),
         occupancy_by_clock=occupancy.tolist(),
         shared_bins=int(((occupancy > 0).sum(0) >= 2).sum()),
         max_concurrent_clocks=int((occupancy > 0).sum(0).max()),
@@ -193,8 +193,8 @@ def assignment(recording, tracks, direct):
                                 dict(
                                     arm=arm,
                                     fold=fold,
-                                    start_sample=start,
-                                    cfo_hz=e["cfo_hz"],
+                                    start_sample=float(start),
+                                    cfo_hz=float(e["cfo_hz"]),
                                     clock=hit[0],
                                     slot=hit[1],
                                 )

@@ -76,6 +76,42 @@ def test_assignment_held_independent_vacant_slot_and_wrong_lag():
     assert report["frames_added_to_primary"] == 0
 
 
+def test_native_numpy_frequency_and_sample_values_serialize_in_all_source_diagnostics():
+    """Live scanner seeds carry NumPy scalars until a native report is first sealed."""
+    source = dict(SOURCE)
+    for key in ("center_hz", "sample_rate_hz", "rf_bandwidth_hz"):
+        source[key] = np.int64(source[key])
+    first = 20_000 + np.arange(100, dtype=np.int64) * 80_000
+    tracks = [track(first, hz=np.int64(10_000)), track(first + 8_000, hz=np.int64(-110_000))]
+    for tr in tracks:
+        for row in tr["slots"]:
+            row["seed"]["sample_index"] = np.int64(row["seed"]["sample_index"])
+            row["target"]["sample_index"] = np.float32(row["target"]["sample_index"])
+    for i in (17, 22):
+        tracks[0]["slots"][i].update(seed=None, target=None)
+    direct = dict(
+        target=[dict(sample_index=first[17], cfo_hz=np.int64(10_500))],
+        wrong_lag=[dict(sample_index=first[22], cfo_hz=np.float32(9000.75))],
+    )
+    report = json.loads(
+        json.dumps(
+            dict(
+                layout=sources.layout(source, tracks),
+                peers=sources.peer_geometry(source, tracks),
+                assignment=sources.assignment("native-diagnostics", tracks, direct),
+            ),
+            allow_nan=False,
+        )
+    )
+    assert report["layout"]["received_cfo_range_hz"] == [-110_000, 10_000]
+    assert report["peers"]["sample_rate_hz"] == 60_000_000
+    assert report["assignment"]["nominated"] == {"target": 1, "wrong_lag": 1}
+    assert sorted((r["slot"], r["cfo_hz"]) for r in report["assignment"]["nominations"]) == [
+        (17, 10_500),
+        (22, 9000.75),
+    ]
+
+
 def test_paired_motion_witness_requires_both_signs_both_readers_and_no_reference_conflict():
     n, bit = 4, 37
     slot = np.arange(n) * 25
