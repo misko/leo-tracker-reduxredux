@@ -127,6 +127,7 @@ def analyze(
     decision_clocks=None,
     pregate=None,
     reader=None,
+    shadow06=None,
 ):
     """Analyze one native clock at fixed D24 without combining observations between clocks."""
     from . import fs05_diagnostics
@@ -163,6 +164,21 @@ def analyze(
         for xy, z in ((joint, observations["fields"]["z"]), (common, observations["short_z"]))
     ]
     soft = np.stack(readers, axis=1).reshape(len(slot), 2, 4, 192)
+    if shadow06 is not None:
+        from . import fullsamp06
+
+        shadow06.append(
+            fullsamp06.analyze_clock(
+                recording,
+                number,
+                slot,
+                counters[native],
+                time,
+                fold,
+                soft.reshape(len(slot), 2, 4, 3, 64),
+                profile=fullsamp06.RECOMMENDED,
+            )
+        )
     core, strict = windows.proposals(soft, time, fold)
     available = np.isfinite(soft).all((1, 2)).reshape(len(slot), 3, 64)
     base_mask, base_ones = reference_words(accepted, counters, ledger04, z04)

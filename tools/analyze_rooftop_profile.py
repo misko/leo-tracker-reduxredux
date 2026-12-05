@@ -139,6 +139,7 @@ def promote_second_clock(
     *,
     observation_sink=None,
     fusion_clocks=None,
+    shadow06=None,
     offset_clocks=None,
     decision_clocks=None,
     pregate=None,
@@ -212,6 +213,7 @@ def promote_second_clock(
                 decision_clocks=decision_clocks,
                 pregate=pregate,
                 reader=reader,
+                shadow06=shadow06,
             )
         )
     starts = [
@@ -262,6 +264,7 @@ def analyze_view(
     replay_fullsamp04=False,
     observation_sink=None,
     release05=False,
+    shadow06=None,
 ):
     if promoted is None:
         promoted = source["view"] == "full"
@@ -432,6 +435,7 @@ def analyze_view(
                     result,
                     observation_sink=observation_sink,
                     fusion_clocks=fusion_clocks,
+                    shadow06=shadow06,
                     offset_clocks=offset_clocks,
                     decision_clocks=decision_clocks,
                     pregate=pregate,
@@ -552,7 +556,7 @@ def seals(path):
     }
 
 
-def verify(output, source, *, one_second=False):
+def verify(output, source, *, one_second=False, fullsamp06_shadow=False):
     doc = json.loads((output / "summary.json").read_bytes())
     saved = json.loads((output / "sha256.json").read_bytes())
     expected = (
@@ -567,10 +571,12 @@ def verify(output, source, *, one_second=False):
         or any(p.is_symlink() for p in output.rglob("*"))
     ):
         raise ValueError("profile report source or artifact seal mismatch")
+    if fullsamp06_shadow and "full/fullsamp06-shadow.json" not in saved:
+        raise ValueError("Existing report has no FULLSAMP06 shadow. Use a new output directory.")
     return doc
 
 
-def run(burst, output, *, allow_development=False, station_root=None):
+def run(burst, output, *, allow_development=False, station_root=None, fullsamp06_shadow=False):
     burst, output = Path(burst).resolve(), Path(output).resolve()
     if (
         output.is_relative_to(burst)
@@ -580,14 +586,17 @@ def run(burst, output, *, allow_development=False, station_root=None):
         raise ValueError("use a local report directory outside the recording")
     pairs, source, receipt = profile_source.read(burst, allow_development=allow_development)
     one_second = receipt.get("schema") == profile_source.SECOND_SCHEMA
+    if fullsamp06_shadow and not one_second:
+        raise ValueError("FULLSAMP06 shadow requires a one-second recording")
     if output.exists():
-        return verify(output, source, one_second=one_second)
+        return verify(output, source, one_second=one_second, fullsamp06_shadow=fullsamp06_shadow)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".profile-analysis-", dir=output.parent) as temp:
         stage = Path(temp) / "report"
         stage.mkdir()
         views = {}
         block_cache = None if one_second else {}
+        shadow06 = [] if fullsamp06_shadow else None
         for name, samples, view, stats in profile_source.views(pairs, source, receipt):
             (stage / name).mkdir()
             views[name] = analyze_view(
@@ -599,6 +608,7 @@ def run(burst, output, *, allow_development=False, station_root=None):
                 block_cache=block_cache,
                 second_diagnostics=one_second and name == "full",
                 release05=one_second and name == "full",
+                shadow06=shadow06 if name == "full" else None,
             )
         result = dict(
             schema=SECOND_SCHEMA if one_second else SCHEMA,
@@ -615,6 +625,24 @@ def run(burst, output, *, allow_development=False, station_root=None):
         primary = views["full"]["clocks"]
         references = [dict(c, motion=c["reference_motion"]) for c in primary]
         if one_second:
+            if shadow06 is not None:
+                if [c["clock"] for c in shadow06] != [c["clock"] for c in primary]:
+                    raise ValueError("FULLSAMP06 shadow and FULLSAMP05 clock rosters differ")
+                from tools.rooftop_burst_replay import fullsamp06
+
+                write(
+                    stage / "full/fullsamp06-shadow.json",
+                    dict(
+                        schema="leo.rooftop-fullsamp06-shadow/v1",
+                        algorithm_name=fullsamp06.ALGORITHM,
+                        method=fullsamp06.METHOD,
+                        profile=fullsamp06.RECOMMENDED,
+                        baseline_algorithm="FULLSAMP05",
+                        recording=burst.name,
+                        source_manifest_sha256=source["manifest_sha256"],
+                        clocks=shadow06,
+                    ),
+                )
             # Upper-bit predictions have their own held-frame ledger and comparison PNG.
             # The motion-fit comparison uses the same preserved RF fit in both releases.
             result["algorithm_comparison"] = fullsamp_comparison.publish(
@@ -657,7 +685,9 @@ def run(burst, output, *, allow_development=False, station_root=None):
         except OSError:
             if not output.is_dir():
                 raise
-            return verify(output, source, one_second=one_second)
+            return verify(
+                output, source, one_second=one_second, fullsamp06_shadow=fullsamp06_shadow
+            )
     return result
 
 
@@ -666,8 +696,18 @@ def main():
     parser.add_argument("recording", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--allow-development-radio", action="store_true")
+    parser.add_argument(
+        "--fullsamp06-shadow",
+        action="store_true",
+        help="include the candidate XYZ estimator on the one-second FULLSAMP05 clock roster",
+    )
     args = parser.parse_args()
-    result = run(args.recording, args.output, allow_development=args.allow_development_radio)
+    result = run(
+        args.recording,
+        args.output,
+        allow_development=args.allow_development_radio,
+        fullsamp06_shadow=args.fullsamp06_shadow,
+    )
     for name, view in result["views"].items():
         print(f"{name}: {view['accepted_frames']} strict starts, {len(view['clocks'])} clocks")
 

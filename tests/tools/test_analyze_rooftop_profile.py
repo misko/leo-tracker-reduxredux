@@ -236,6 +236,12 @@ def test_staged_minute_worker_contains_offline_profile_reader_and_verifier_entry
         "tools/rooftop_burst_replay/fullsamp03.py",
         "tools/rooftop_burst_replay/fullsamp04.py",
         "tools/rooftop_burst_replay/fullsamp05.py",
+        "tools/rooftop_burst_replay/fullsamp06.py",
+        "tools/rooftop_burst_replay/fullsamp06_joint.py",
+        "tools/rooftop_burst_replay/fullsamp06_seed.py",
+        "tools/rooftop_burst_replay/fullsamp06_carrier.py",
+        "tools/rooftop_burst_replay/fullsamp06_scores.cc",
+        "tools/rooftop_burst_replay/fullsamp06_carrier_calibration.json",
         "tools/rooftop_burst_replay/offset_witness.py",
         "tools/rooftop_burst_replay/offset_measurements.py",
         "tools/rooftop_burst_replay/fullsamp05_payload.py",
@@ -311,7 +317,10 @@ def test_promoted_profile_keeps_duration_comparison_on_the_reference(tmp_path, m
     assert profile.run(recording, dest) == report
 
 
-def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shadow", [False, True])
+def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
+    tmp_path, monkeypatch, shadow
+):
     recording, dest = tmp_path / "recording", tmp_path / "report"
     source = dict(manifest_sha256="a" * 64, sample_rate_hz=40, capture_first_sample_sequence=841)
     receipt = dict(
@@ -326,6 +335,7 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(tmp_pa
 
     def fake_view(burst, output, samples, view, stats, **kwargs):
         assert kwargs["second_diagnostics"] is True and kwargs["release05"] is True
+        assert kwargs["shadow06"] == ([] if shadow else None)
         assert len(samples) == 40 and view["midpoint_s_from_capture"] == 0.5
         for name in (
             "models-and-orbit.png",
@@ -362,7 +372,16 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(tmp_pa
 
     monkeypatch.setattr(profile, "analyze_view", fake_view)
     monkeypatch.setattr(profile.profile_diagnostics, "publish", fake_diagnostics)
-    report = profile.run(recording, dest, station_root=tmp_path)
+    report = profile.run(recording, dest, station_root=tmp_path, fullsamp06_shadow=shadow)
+    artifact = dest / "full/fullsamp06-shadow.json"
+    assert artifact.is_file() == shadow
+    if shadow:
+        side = json.loads(artifact.read_bytes())
+        assert side["profile"] == "velocity_raw_deep" and side["clocks"] == []
+        assert side["source_manifest_sha256"] == source["manifest_sha256"]
+    else:
+        with pytest.raises(ValueError, match="shadow"):
+            profile.run(recording, dest, fullsamp06_shadow=True)
     assert {
         "full/carrier-doppler.png",
         "full/frame-stretch.png",

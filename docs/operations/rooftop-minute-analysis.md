@@ -2,6 +2,8 @@
 
 The station publishes **FULLSAMP05 for every newly analyzed one-second scan**. The 400 ms profile uses FULLSAMP03 and the 200 ms receiver uses FULLSAMP02. Historical reports carry their original decoder, schema and artifact digests.
 
+For optional one-second replay with the joint XYZ motion candidate and six matched benchmark profiles, see the [FULLSAMP06 replay guide](fullsamp06-shadow.md).
+
 The channel 2 recorder rotates between the reference IF of 1,342,343,750 Hz with 56 MHz RF bandwidth, the direct XYZ IF of 1,341,810,378 Hz with 56 MHz bandwidth, and the same direct IF with 49.68 MHz bandwidth. Each fixed-frequency acquisition contains 40 science refills and a separate endpoint witness. The station records 60 MS/s complex at 30 dB manual gain. Its capture timer checks the publication backlog before admitting a new triplet. The publisher analyzes the verified science refills and atomically seals reports under `/srv/bulk/leo/rooftop-minute/reports`.
 
 The station targets one triplet every 45 seconds, measured from the start of the previous triplet. Each triplet visits all three tunings. The publisher has ten workers. The recorder reserves room for all three windows before starting and defers when they would take the total above ten unpublished windows. Waiting work aged five minutes, or a window still running fifteen minutes after capture, also defers a triplet. After a deferral the timer rechecks in ten seconds. A restart honors the previous triplet’s recorded deadline.
