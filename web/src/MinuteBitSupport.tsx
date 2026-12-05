@@ -98,6 +98,8 @@ export function MinuteBitSupport({burst, primary, profile, zMasks}: {
   const svg = useRef<SVGSVGElement>(null);
   const [error, setError] = useState(false);
   const grad = useId().replace(/:/g,"");
+  const bitAlgorithm = primary?.algorithm_name ?? profile?.algorithm_comparison?.candidate ?? profile?.algorithm_name;
+  const retainedBits = profile && bitAlgorithm !== profile.algorithm_name;
   const data: View[] = profile ? [{label:"Earlier 200 ms", reference:true}, ...profileWindows(
     profile, ["first_half", "second_half", "full"],
   ).map(({name,label,view}) => ({
@@ -114,8 +116,8 @@ export function MinuteBitSupport({burst, primary, profile, zMasks}: {
       <desc>Each cell shows the percentage of acquired clocks supporting a bit. Hover over a cell for its count.</desc>
       <rect width={width} height={height} fill="#fff"/>
       <text x={width/2} y={25} textAnchor="middle" fontSize={20} fontWeight="bold">
-        {profile?.algorithm_comparison ? "Spacecraft ID and coordinate bit support" :
-          `${profile?.algorithm_name ?? primary?.algorithm_name ?? "Recorded"} bit support`}
+        {profile?.algorithm_comparison && !retainedBits ? "Spacecraft ID and coordinate bit support" :
+          `${bitAlgorithm ?? "Recorded"} bit support`}
       </text>
       <text x={width/2} y={46} textAnchor="middle" fill="#455b65">{burst}
         {profile?.algorithm_comparison && profile.views.first_half

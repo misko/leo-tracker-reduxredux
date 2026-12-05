@@ -150,7 +150,8 @@ export function MinuteBursts() {
   const motionClock = report?.clocks.find(c => c.xy_motion?.status === "analyzed") ?? report?.clocks[0];
   const motionPlot = motionClock ? `clock-${String(motionClock.clock).padStart(2,"0")}-xy-motion.png` : "xy-motion.png";
   const primaryDiagnostic = detail?.profile?.views.full.status === "no_clock"
-    ? "full--signal-visibility.png" : detail?.profile?.algorithm_name === "FULLSAMP05"
+    ? "full--signal-visibility.png" : detail?.profile?.algorithm_name === "FULLSAMP07"
+    ? "full--fullsamp07-selection.png" : detail?.profile?.algorithm_name === "FULLSAMP05"
     ? "full--fullsamp05-fusion.png" : detail?.profile?.algorithm_name === "FULLSAMP04"
     ? "full--fullsamp04-timing.png" : "full--models-and-orbit.png";
   const currentPlot = images.find(a => a.name === plot)
@@ -221,7 +222,8 @@ export function MinuteBursts() {
             title={`${date(row.scheduled_utc_ns)} · ${row.id}`}>
             {time(row.scheduled_utc_ns)}{row.window_index ? ` · ${row.window_index}/3` : ""}</button>
             <small data-status={row.status} title={row.quality?.diagnosis}>{historyResult(row)}</small>
-            {row.fullsamp && <small>{row.fullsamp.algorithm_name}{row.profile && ` · ${fullDuration(row.profile)}`}</small>}</th>
+            {row.profile ? <small>{row.profile.algorithm_name} · {fullDuration(row.profile)}</small>
+              : row.fullsamp && <small>{row.fullsamp.algorithm_name}</small>}</th>
           <td>{row.channel ?? row.planned_channel ?? "—"}
             {xyzTuning(row.tuning ?? row.planned_tuning) && <small>{xyzTuning(row.tuning ?? row.planned_tuning)}
               {row.rf_bandwidth_hz != null && ` · ${row.rf_bandwidth_hz / 1e6} MHz`}</small>}
@@ -230,7 +232,7 @@ export function MinuteBursts() {
             {!row.gain_mode && row.planned_gain_mode && <small>Planned</small>}</td>
           <td>{decibels(row.quality?.rf_dbfs)}</td><td>{decibels(row.quality?.preamble_sinr_db)}</td><td>{row.quality?.seed_pairs ?? "—"}</td>
           <td>{row.accepted_frames ?? "—"}</td><td>{row.status === "no_clock" ? "—" : row.stable_x_bits ?? "—"}</td>
-          <td>{row.fullsamp ? (row.fullsamp.clocks.length ? row.fullsamp.clocks.map(c =>
+          <td title={row.fullsamp && `${row.fullsamp.algorithm_name} supported X and Y bit counts`}>{row.fullsamp ? (row.fullsamp.clocks.length ? row.fullsamp.clocks.map(c =>
             <div key={c.clock}>{row.fullsamp!.clocks.length > 1 && `C${c.clock} · `}
               {c.motion.axes.X?.supported_bits ?? "—"} / {c.motion.axes.Y?.supported_bits ?? "—"}</div>) : "—")
             : <>{(row.velocity_prior ?? row.xy_motion)?.supported_by_clock?.map(c =>
@@ -286,7 +288,7 @@ export function MinuteBursts() {
             recording={detail.id} artifactBase={prefix+"/artifacts"}/>}
           {detail.los_metrics && <MinuteLosMotion metrics={detail.los_metrics} artifactBase={prefix+"/artifacts"}/>}
           {["FULLSAMP06", "FULLSAMP07"].includes(detail.profile?.algorithm_name ?? "") && <h3>FULLSAMP05 bit estimates and ground tracks</h3>}
-          <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
+          <MinuteBitSupport burst={detail.id} primary={detail.fullsamp ?? report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
           {detail.ground_tracks && <MinuteGroundTracks tracks={detail.ground_tracks} artifactBase={`${prefix}/artifacts`}/>}
           {detail.xyz_decision_audit && <MinuteDecisionAudit audit={detail.xyz_decision_audit}
             artifactBase={`${prefix}/artifacts`} artifacts={report.artifacts}/>}
