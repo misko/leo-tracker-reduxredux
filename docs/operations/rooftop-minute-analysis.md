@@ -49,3 +49,13 @@ python tools/analyze_minute_burst.py /srv/bulk/leo/rooftop-minute/recordings/REC
 ```
 
 The detail endpoint `/api/v1/minute-bursts/RECORDING` lists the visible plots. For example, `/api/v1/minute-bursts/RECORDING/artifacts/full--fullsamp05-fusion.png` serves the fusion plot. The archive’s `sha256.json` covers the PNGs and machine-readable ledgers.
+
+### Satellite ground tracks
+
+Open **Satellite ground tracks** on a FULLSAMP05 scan for the original pre-arm TLE, predicted WGS84 coordinates at the start, midpoint and end of the science interval, and two full-resolution PNGs per associated clock. The global plot spans one orbital period. The local map fits the full one-second paths with a margin around both. Its scale in kilometres changes with the recording. The panel identifies whether a decoded ID confirmed the satellite or the measured X/Y position selected a candidate. A clock without a qualifying association shows its reason.
+
+The fitted X and Y are rotating Earth-centered coordinates derived from received bits with fleet motion and geometry priors. The mapped RF trajectory completes those coordinates with the candidate TLE’s altitude and hemisphere. The two elevation series show the angle above the local WGS84 horizon from the TLE trajectory and from the combined RF X/Y and TLE-derived Z trajectory. The station revision records the rooftop latitude and longitude but omits its height, so the figures label the assumed observer height of 0 m above the ellipsoid. Inferring elevation independently from the decoded position requires a qualified third coordinate.
+
+The spread of the twelve random-fold midpoint fits describes sensitivity to the choice of frames. The UTC bounds describe how far along the orbit the satellite could move within the clock-time uncertainty. Where enough pre-capture historical element comparisons exist, the context inset shows the historical 95th-percentile TLE disagreement radius over the plausible science interval. The radius describes differences between forecasts and subsequent orbital elements. Absolute position accuracy requires independent validation.
+
+New reports seal the `full/ground-tracks.json` manifest and each clock’s JSON and PNGs with the other artifacts. To populate older sealed FULLSAMP05 reports, run `tools/backfill_rooftop_ground_tracks.py` with the station Python environment. An optional list of recording IDs restricts the run. The historical outputs live under `reports/.ground-tracks-v1`; their manifest binds them to the original report digest.

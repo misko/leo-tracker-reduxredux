@@ -9,6 +9,7 @@ import {fullDuration, MinuteProfile, xyzTuning, type Profile} from "./MinuteProf
 import {MinuteBitSupport, type ZBitMasks} from "./MinuteBitSupport";
 import {MinuteByteOffsets, type ByteOffsets} from "./MinuteByteOffsets";
 import {MinuteDecisionAudit, type DecisionAudit} from "./MinuteDecisionAudit";
+import {MinuteGroundTracks, type GroundTracks} from "./MinuteGroundTracks";
 import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
@@ -58,6 +59,7 @@ type Artifact = {name: string; label: string; kind: string};
 type Clock = MotionClock & VelocityClock & {accepted_frames: number; eligible_frames: number;
   stable_bits: {bit: number; value: number}[]};
 type Detail = Row & {
+  ground_tracks?: GroundTracks;
   z_bit_masks?: ZBitMasks;
   xyz_byte_offsets?: ByteOffsets;
   xyz_decision_audit?: DecisionAudit;
@@ -251,6 +253,7 @@ export function MinuteBursts() {
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
           <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
+          {detail.ground_tracks && <MinuteGroundTracks tracks={detail.ground_tracks} artifactBase={`${prefix}/artifacts`}/>}
           {detail.xyz_decision_audit && <MinuteDecisionAudit audit={detail.xyz_decision_audit}
             artifactBase={`${prefix}/artifacts`} artifacts={report.artifacts}/>}
           {detail.xyz_byte_offsets && <MinuteByteOffsets offsets={detail.xyz_byte_offsets}/>}

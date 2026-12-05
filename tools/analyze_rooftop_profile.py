@@ -21,6 +21,7 @@ from tools.rooftop_burst_replay import (  # noqa: E402
     fullsamp_comparison,
     fullsamp_identity,
     fullsamp_publication,
+    ground_track_report,
     joint_id,
     layout_id,
     minute_fields,
@@ -530,6 +531,15 @@ def analyze_view(
             burst, primary, catalog_reader=profile_source.fleet.read_pinned_catalog
         )
         second_signal.publish(output, source, measured, clocks, iq, motion_orders, orbit_rows)
+        if release05:
+            ground_track_report.publish(
+                output,
+                burst,
+                primary,
+                orbit_rows,
+                catalog_reader=profile_source.fleet.read_pinned_catalog,
+                motion_reader=lambda name: json.loads((output / name).read_bytes()),
+            )
     return result
 
 

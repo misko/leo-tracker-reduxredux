@@ -465,7 +465,14 @@ def runtime_files():
     module_dir = Path(velocity_prior.__file__).parent
     paths.update(
         module_dir / name
-        for name in ("velocity_scores.cc", "velocity_marginals.json", "fullsamp04_calibration.json")
+        for name in (
+            "velocity_scores.cc",
+            "velocity_marginals.json",
+            "fullsamp04_calibration.json",
+            "ground-track-geography.npz",
+            "tle-agreement-v1.npz",
+            "tle-agreement-v1.json",
+        )
     )
     for module in tuple(sys.modules.values()):
         file = getattr(module, "__file__", None)

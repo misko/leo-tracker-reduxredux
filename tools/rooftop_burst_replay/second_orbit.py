@@ -209,8 +209,14 @@ def measure(recording, primary, *, catalog_reader):
         if hashlib.sha256(capture_data).hexdigest() != source["manifest_sha256"]:
             raise ValueError("host refill times belong to a different capture")
         earliest, latest, epoch_method = midpoint_bracket(json.loads(capture_data), start, end)
+        try:
+            raw = catalog_reader(bounds)
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            raise OSError(
+                f"could not read the catalog named in the capture receipt: {exc}"
+            ) from exc
         rows, missing = reference_states(
-            catalog_reader(bounds), start, end, site, sky_hz, midpoint_bounds=(earliest, latest)
+            raw, start, end, site, sky_hz, midpoint_bounds=(earliest, latest)
         )
         accelerations = np.array([r["range_accel_mps2"] for r in rows if r["elevation_deg"] > 0])
         if not len(accelerations):
@@ -249,4 +255,6 @@ def measure(recording, primary, *, catalog_reader):
             result[c["clock"]] = dict(
                 status="unavailable", reason=f"causal orbital reference unavailable: {exc}"
             )
+            if isinstance(exc, OSError):
+                result[c["clock"]]["reason_code"] = "orbital_input_unavailable"
     return result

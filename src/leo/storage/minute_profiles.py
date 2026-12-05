@@ -49,6 +49,7 @@ FS05_FILES = {
 FS05_OPTIONAL_FILES = {
     "full/xyz-decision-audit.json": "XYZ reader decisions and held-frame evidence",
     "full/xyz-decision-audit.png": "XYZ candidate offsets, bit gains and losses",
+    "full/ground-tracks.json": "Satellite ground-track availability",
 }
 SECOND_COMPARISONS = {
     SECOND_FS04_SCHEMA: ("FULLSAMP03", "FULLSAMP04"),
@@ -155,11 +156,19 @@ def artifacts(seal, schema):
         if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError("Invalid profile artifact seal")
         alias = "--".join([*parent, name])
+        track = re.fullmatch(r"clock-(\d+)-ground-track(?:-(global|local))?\.(png|json)", name)
+        track_label = None
+        if track and parent == ["full"]:
+            product = {"global": "global map", "local": "local map", None: "data and causal TLE"}[
+                track[2]
+            ]
+            track_label = f"Clock {int(track[1])} ground track · {product}"
         assets[alias] = dict(
             name=alias,
             path=path,
             label=DIAGNOSTIC_FILES.get(path)
             or labels.get(path)
+            or track_label
             or (f"{window_labels[parent[0]]} · {name}" if parent else name),
             kind=name.rsplit(".", 1)[1],
             sha256=digest,

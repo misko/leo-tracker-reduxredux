@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from leo.api.app import create_app
 from leo.api.production import ProductionSettings, create_production_app
+from leo.contracts.rooftop_ground_tracks import parent_seal_hash
 from leo.presentation.fixtures import build_fixture_repository
 from leo.storage.minute_bursts import MinuteBurstStore
 
@@ -1144,6 +1145,49 @@ def test_second_xyz_projected_with_one_science_view_and_excluded_witness(tmp_pat
         save(tmp_path, f"{rpt}/sha256.json", seal)
         detail = http.get(url).json()
         assert detail["profile"]["algorithm_name"] == "FULLSAMP05"
+        manifest = dict(
+            schema="leo.rooftop-ground-tracks/v1",
+            recording=ID,
+            algorithm_name="FULLSAMP05",
+            status="no_clock",
+            clocks=[],
+        )
+        alias = "full--ground-tracks.json"
+        supplement = f"reports/.ground-tracks-v1/{ID}"
+        target = "full/ground-tracks.json"
+        digest = save(tmp_path, f"{supplement}/{target}", manifest)
+        bundle = dict(
+            schema="leo.rooftop-ground-track-supplement/v1",
+            recording=ID,
+            summary_sha256=seal["summary.json"],
+            parent_seal_sha256=parent_seal_hash(seal),
+            artifacts={target: digest},
+        )
+        save(tmp_path, f"{supplement}/bundle.json", bundle)
+        assert http.get(url).json()["ground_tracks"] == dict(status="no_clock", clocks=[])
+        assert http.get(f"{url}/artifacts/{alias}").json() == manifest
+        changed = dict(seal)
+        changed["full/velocity-diagnostics.json"] = "e" * 64
+        save(tmp_path, f"{rpt}/sha256.json", changed)
+        assert http.get(url).json()["ground_tracks"]["status"] == "unavailable"
+        assert http.get(f"{url}/artifacts/{alias}").status_code == 404
+        save(tmp_path, f"{rpt}/sha256.json", seal)
+        save(tmp_path, f"{supplement}/bundle.json", dict(bundle, summary_sha256="0" * 64))
+        assert http.get(url).json()["ground_tracks"]["status"] == "unavailable"
+        assert http.get(f"{url}/artifacts/{alias}").status_code == 404
+        seal[target] = save(tmp_path, f"{rpt}/{target}", manifest)
+        save(tmp_path, f"{rpt}/sha256.json", seal)
+        assert http.get(f"{url}/artifacts/{alias}").json() == manifest
+        assert http.get(url).json()["ground_tracks"]["status"] == "no_clock"
+        # A corrupt native map cannot mask the parent scan or unrelated downloads.
+        save(tmp_path, f"{rpt}/{target}", dict(manifest, recording="different"))
+        damaged = http.get(url).json()
+        assert damaged["ground_tracks"]["status"] == "unavailable"
+        assert http.get(f"{url}/artifacts/{alias}").status_code == 404
+        assert http.get(f"{url}/artifacts/full--fullsamp05-fusion.png").status_code == 200
+        # The following legacy-clock checks continue with an original report with no map files.
+        del seal[target]
+        save(tmp_path, f"{rpt}/sha256.json", seal)
         assert detail["xyz_byte_offsets"]["accepted_clock_frames"] == 0
         assert detail["xyz_byte_offsets"]["nominal_axis_start_bytes"] == {"X": 31, "Y": 39, "Z": 47}
         assert "held_marker_candidates" not in detail["xyz_byte_offsets"]

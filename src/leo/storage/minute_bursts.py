@@ -7,8 +7,15 @@ import time
 from pathlib import Path
 
 from leo.contracts.rooftop_donor import repeated_pair, score
+from leo.contracts.rooftop_ground_tracks import is_map_file
 from leo.contracts.starlink_frequency import channel_from_id_if, second_xyz_tuning
-from leo.storage import minute_decision_audit, minute_layout_ids, minute_offsets, minute_profiles
+from leo.storage import (
+    minute_decision_audit,
+    minute_ground_tracks,
+    minute_layout_ids,
+    minute_offsets,
+    minute_profiles,
+)
 from leo.storage.errors import PathConfinementError
 from leo.storage.uri import confined_path
 
@@ -398,6 +405,8 @@ class MinuteBurstStore:
                     detail=detail,
                 )
             )
+            if detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
+                self._add_ground_tracks(burst, result, seal)
             if offset_detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
                 clocks = report["views"]["full"]["clocks"]
 
@@ -767,6 +776,40 @@ class MinuteBurstStore:
             guided_id=word if status == "confirmed_donor_guided" else None,
         )
 
+    def _add_ground_tracks(self, burst, result, seal):
+        assets = {a["name"]: a for a in result["report"]["artifacts"]}
+        clocks = result["profile"]["views"]["full"]["clocks"]
+        links = result["report"]["artifacts"]
+        native = [a for a in links if is_map_file(a["path"])]
+        extra = {}
+        try:
+            if minute_ground_tracks.MANIFEST not in seal:
+                if native:
+                    raise ValueError("Native map files lack a ground-track manifest")
+                supplement = self._json(
+                    "reports", minute_ground_tracks.DIRECTORY, burst, "bundle.json"
+                )
+                if supplement is None:
+                    return
+                extra = minute_ground_tracks.supplemental_assets(burst, clocks, seal, supplement)
+                if assets.keys() & extra.keys():
+                    raise ValueError("Ground-track supplement overlaps sealed files")
+                assets.update(extra)
+            result["ground_tracks"] = minute_ground_tracks.projection(
+                burst, clocks, assets, lambda a: self._profile_artifact(burst, a).read_bytes()
+            )
+            links.extend(extra.values())
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            if native:
+                result["report"]["artifacts"] = [a for a in links if a not in native]
+            result["ground_tracks"] = {"status": "unavailable", "clocks": []}
+
+    def _profile_artifact(self, burst, asset):
+        location = ["reports"]
+        if asset.get("supplement") == minute_ground_tracks.DIRECTORY:
+            location.append(minute_ground_tracks.DIRECTORY)
+        return self._file(*location, burst, *asset["path"].split("/"))
+
     def detail(self, burst: str):
         item = self._entry(burst, detail=True, offset_detail=True)
         if "profile" in item:
@@ -785,10 +828,12 @@ class MinuteBurstStore:
         item = next((a for a in (report or {}).get("artifacts", []) if a["name"] == name), None)
         if item is None:
             raise FileNotFoundError(name)
-        parts = (
-            item["path"].split("/") if report.get("schema") in minute_profiles.SCHEMAS else [name]
+        path = (
+            self._profile_artifact(burst, item)
+            if report.get("schema") in minute_profiles.SCHEMAS
+            else self._file("reports", burst, name)
         )
-        data = self._file("reports", burst, *parts).read_bytes()
+        data = path.read_bytes()
         if ("byte_count" in item and len(data) != item["byte_count"]) or hashlib.sha256(
             data
         ).hexdigest() != item["sha256"]:
