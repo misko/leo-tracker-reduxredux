@@ -109,7 +109,7 @@ def _alternates(time, soft, axes, originals, anchor_indices):
     return candidates
 
 
-def fit(recording, centered_t, receiver_ms, soft, pair_states, prefix_state):
+def fit(recording, centered_t, receiver_ms, soft, pair_states=None, prefix_state=None):
     """Fit one outer-training fold. Cached incumbents must use these same training rows.
 
     Return all seven candidates in FAMILIES order, eligibility and provenance. Only
@@ -125,12 +125,27 @@ def fit(recording, centered_t, receiver_ms, soft, pair_states, prefix_state):
         raise ValueError("Expected ascending finite times and clean training measurements")
     if millis.dtype.kind not in "iu" or not np.array_equal(millis, np.rint((t + 0.5) * 480_000_000).astype("i8") // 480_000):
         raise ValueError("Receiver millisecond labels disagree with physical training times")
-    protected = np.concatenate((np.asarray(pair_states, dtype=float), np.asarray(prefix_state)[None]))
-    if protected.shape != (4, 3, 3):
-        raise ValueError("Expected three primary pair states and one prefix state")
+    original, axes, final_axes = _bases(t, soft, outer=True)
+    if pair_states is None and prefix_state is None:
+        # Production obtains the same polished pair states as pairs.fit, reusing
+        # each pair's unpolished incumbent for the alternate velocity search.
+        protected = np.full((4, 3, 3), np.nan)
+        for i in range(3):
+            if np.isfinite(original[i]).all():
+                protected[i] = symmetric.refine(original[i], final_axes, draft.OFFSETS, draft.STEPS_M)
+        # The prefix can neither win nor anchor a family while a primary pair
+        # exists. Compute it on training observations only when it can be used.
+        if not np.isfinite(protected[:3]).any():
+            target = np.stack([axis.obs for axis in axes], axis=1)
+            prefix = symmetric.fit(t, target, draft.OFFSETS, draft.STEPS_M)
+            if prefix is not None:
+                protected[3] = prefix
+    else:
+        if np.shape(pair_states) != (3, 3, 3) or np.shape(prefix_state) != (3, 3):
+            raise ValueError("Expected three primary pair states and one prefix state")
+        protected = np.concatenate((np.asarray(pair_states, dtype=float), np.asarray(prefix_state)[None]))
     states = np.full((7, 3, 3), np.nan)
     states[:4] = protected
-    original, axes, final_axes = _bases(t, soft, outer=True)
     if not np.array_equal(np.isfinite(original[:3]), np.isfinite(protected[:3])):
         raise ValueError("Cached pair states do not share training-fold seed availability")
     original[3] = protected[3]

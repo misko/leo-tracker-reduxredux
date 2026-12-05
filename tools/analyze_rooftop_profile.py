@@ -47,6 +47,7 @@ SCHEMA = "leo.rooftop-profile-comparison/v2"
 PREVIOUS_SCHEMA = "leo.rooftop-profile-comparison/v1"
 SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v3"
 FS06_SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v4"
+FS07_SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v5"
 FS04_SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v2"
 PREVIOUS_SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v1"
 
@@ -142,6 +143,7 @@ def promote_second_clock(
     fusion_clocks=None,
     shadow06=None,
     default06=False,
+    selected07=None,
     offset_clocks=None,
     decision_clocks=None,
     pregate=None,
@@ -217,6 +219,7 @@ def promote_second_clock(
                 reader=reader,
                 shadow06=shadow06,
                 default06=default06,
+                selected07=selected07,
             )
         )
     starts = [
@@ -269,6 +272,7 @@ def analyze_view(
     release05=False,
     shadow06=None,
     default06=False,
+    selected07=None,
 ):
     if promoted is None:
         promoted = source["view"] == "full"
@@ -441,6 +445,7 @@ def analyze_view(
                     fusion_clocks=fusion_clocks,
                     shadow06=shadow06,
                     default06=default06,
+                    selected07=selected07,
                     offset_clocks=offset_clocks,
                     decision_clocks=decision_clocks,
                     pregate=pregate,
@@ -561,11 +566,12 @@ def seals(path):
     }
 
 
-def verify(output, source, *, one_second=False, fullsamp06_shadow=False):
+def verify(output, source, *, one_second=False, fullsamp06_shadow=False, replay06=False):
     doc = json.loads((output / "summary.json").read_bytes())
     saved = json.loads((output / "sha256.json").read_bytes())
     expected = (
-        (PREVIOUS_SECOND_SCHEMA, FS04_SECOND_SCHEMA, SECOND_SCHEMA, FS06_SECOND_SCHEMA)
+        (PREVIOUS_SECOND_SCHEMA, FS04_SECOND_SCHEMA, SECOND_SCHEMA,
+         FS06_SECOND_SCHEMA, FS07_SECOND_SCHEMA)
         if one_second
         else (PREVIOUS_SCHEMA, SCHEMA)
     )
@@ -578,6 +584,19 @@ def verify(output, source, *, one_second=False, fullsamp06_shadow=False):
         raise ValueError("profile report source or artifact seal mismatch")
     if fullsamp06_shadow and "full/fullsamp06-shadow.json" not in saved:
         raise ValueError("Existing report has no FULLSAMP06 shadow. Use a new output directory.")
+    if replay06 and doc["schema"] != FS06_SECOND_SCHEMA:
+        raise ValueError(
+            "Existing report uses another algorithm. Use a new FULLSAMP06 output directory."
+        )
+    if (
+        doc["schema"] == FS07_SECOND_SCHEMA
+        and not {
+            "full/fullsamp07.json",
+            "full/fullsamp07-selection.png",
+        }
+        <= saved.keys()
+    ):
+        raise ValueError("FULLSAMP07 report is missing its sealed trajectory evidence")
     if doc["schema"] == FS06_SECOND_SCHEMA and not {
         "full/fullsamp06.json", "full/fullsamp06-fallback.json", "full/fullsamp06-fallback.png",
     } <= saved.keys():
@@ -585,7 +604,10 @@ def verify(output, source, *, one_second=False, fullsamp06_shadow=False):
     return doc
 
 
-def run(burst, output, *, allow_development=False, station_root=None, fullsamp06_shadow=False):
+def run(
+    burst, output, *, allow_development=False, station_root=None, fullsamp06_shadow=False,
+    replay06=False,
+):
     burst, output = Path(burst).resolve(), Path(output).resolve()
     if (
         output.is_relative_to(burst)
@@ -595,18 +617,21 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
         raise ValueError("use a local report directory outside the recording")
     pairs, source, receipt = profile_source.read(burst, allow_development=allow_development)
     one_second = receipt.get("schema") == profile_source.SECOND_SCHEMA
-    if fullsamp06_shadow and not one_second:
-        raise ValueError("FULLSAMP06 shadow requires a one-second recording")
+    if (fullsamp06_shadow or replay06) and (not one_second or (fullsamp06_shadow and replay06)):
+        raise ValueError("Choose one FULLSAMP06 replay mode on a one-second recording")
+    verify_options = dict(
+        one_second=one_second, fullsamp06_shadow=fullsamp06_shadow, replay06=replay06
+    )
     if output.exists():
-        return verify(output, source, one_second=one_second, fullsamp06_shadow=fullsamp06_shadow)
+        return verify(output, source, **verify_options)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".profile-analysis-", dir=output.parent) as temp:
         stage = Path(temp) / "report"
         stage.mkdir()
         views = {}
         block_cache = None if one_second else {}
-        shadow06 = [] if one_second else None
-        default06 = one_second and not fullsamp06_shadow
+        shadow06 = [] if fullsamp06_shadow or replay06 else None
+        selected07 = [] if one_second and shadow06 is None else None
         for name, samples, view, stats in profile_source.views(pairs, source, receipt):
             (stage / name).mkdir()
             views[name] = analyze_view(
@@ -619,10 +644,19 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
                 second_diagnostics=one_second and name == "full",
                 release05=one_second and name == "full",
                 shadow06=shadow06 if name == "full" else None,
-                default06=default06 and name == "full",
+                default06=replay06 and name == "full",
+                selected07=selected07 if name == "full" else None,
             )
         result = dict(
-            schema=FS06_SECOND_SCHEMA if default06 else SECOND_SCHEMA if one_second else SCHEMA,
+            schema=(
+                FS07_SECOND_SCHEMA
+                if selected07 is not None
+                else FS06_SECOND_SCHEMA
+                if replay06
+                else SECOND_SCHEMA
+                if one_second
+                else SCHEMA
+            ),
             source=source,
             views=views,
             status=views["full"]["status"],
@@ -636,8 +670,9 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
         primary = views["full"]["clocks"]
         references = [dict(c, motion=c["reference_motion"]) for c in primary]
         if one_second:
-            if [c["clock"] for c in shadow06] != [c["clock"] for c in primary]:
-                raise ValueError("FULLSAMP06 and FULLSAMP05 clock rosters differ")
+            trajectory_clocks = selected07 if selected07 is not None else shadow06
+            if [c["clock"] for c in trajectory_clocks] != [c["clock"] for c in primary]:
+                raise ValueError("Trajectory and native frame clock rosters differ")
             from tools.rooftop_burst_replay import fullsamp06
             if fullsamp06_shadow:
                 write(
@@ -676,7 +711,13 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
                 # The heavy workers finish out of acquisition order. Mark before rename so a
                 # publisher restart cannot lose the request to complete the paired metrics.
                 los_publication.mark_pending(station_root, burst.name, lookup["pending"])
-            if default06:
+            if selected07 is not None:
+                from tools.rooftop_burst_replay import fullsamp07_publication
+
+                trajectory = fullsamp07_publication.publish(
+                    stage / "full", burst.name, source["manifest_sha256"], selected07
+                )
+            elif replay06:
                 from tools.rooftop_burst_replay import fullsamp06_publication
 
                 trajectory = dict(
@@ -696,15 +737,22 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
                     clocks=shadow06,
                 ))
                 fullsamp06_publication.publish(stage / "full", burst.name, shadow06)
+            if selected07 is not None or replay06:
                 result["trajectory_analysis"] = trajectory
                 views["full"].update(
-                    algorithm_name=fullsamp06.ALGORITHM,
+                    algorithm_name=trajectory["algorithm_name"],
                     legacy_clock_metrics_algorithm=fullsamp05.ALGORITHM,
                     trajectory_analysis=trajectory,
                 )
-                write(stage / "full/fullsamp.json", dict(
-                    schema="leo.rooftop-profile-fullsamp/v5", **views["full"]
-                ))
+                write(
+                    stage / "full/fullsamp.json",
+                    dict(
+                        schema="leo.rooftop-profile-fullsamp/v6"
+                        if selected07 is not None
+                        else "leo.rooftop-profile-fullsamp/v5",
+                        **views["full"],
+                    ),
+                )
         else:
             result["algorithm_comparison"] = fullsamp_comparison.publish(
                 stage, burst.name, references, primary, window_ms=400
@@ -724,9 +772,7 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
         except OSError:
             if not output.is_dir():
                 raise
-            return verify(
-                output, source, one_second=one_second, fullsamp06_shadow=fullsamp06_shadow
-            )
+            return verify(output, source, **verify_options)
     return result
 
 
@@ -735,10 +781,14 @@ def main():
     parser.add_argument("recording", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--allow-development-radio", action="store_true")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--fullsamp06-shadow",
         action="store_true",
         help="replay the historical FULLSAMP05 report with its original FULLSAMP06 shadow",
+    )
+    mode.add_argument(
+        "--replay-fullsamp06", action="store_true", help="replay the released FULLSAMP06 profile"
     )
     args = parser.parse_args()
     result = run(
@@ -746,6 +796,7 @@ def main():
         args.output,
         allow_development=args.allow_development_radio,
         fullsamp06_shadow=args.fullsamp06_shadow,
+        replay06=args.replay_fullsamp06,
     )
     for name, view in result["views"].items():
         print(f"{name}: {view['accepted_frames']} strict starts, {len(view['clocks'])} clocks")

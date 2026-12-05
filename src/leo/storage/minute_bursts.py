@@ -883,6 +883,7 @@ class MinuteBurstStore:
                 if (item.get("profile") or {}).get("algorithm_name") not in (
                     "FULLSAMP05",
                     "FULLSAMP06",
+                    "FULLSAMP07",
                 ):
                     raise ValueError("LOS trend record lacks a verified line-of-sight profile")
                 yield (

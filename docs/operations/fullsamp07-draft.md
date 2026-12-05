@@ -1,13 +1,13 @@
 # FULLSAMP07 offline draft
 
-FULLSAMP07 fits Earth-fixed X, Y and Z from the three D24 binary64 coordinate fields in a verified one-second capture. The one-second production service uses FULLSAMP06 with its original-first trajectory selection and symmetric fallback.
+This historical draft fits Earth-fixed X, Y and Z from the three D24 binary64 coordinate fields in a verified one-second capture. The released FULLSAMP07 uses this symmetric prefix search as a fallback. [Production selection](fullsamp07-alternate-velocity.md)
 
 ## Running a recording
 
 From the repository root, use the station Python environment and a new output directory. The raw replay guide includes a real capture path and the expected files. [Raw IQ replay guide](../../tools/fullsample_benchmark/FULLSAMP07-IQ.md)
 
 ```bash
-PYTHONPATH=src:. python -m tools.fullsample_benchmark.fullsamp07_iq "$recording" "$output"
+PYTHONPATH=src:. python -m tools.fullsample_benchmark.fullsamp07_iq "$recording" "$output" --prefix-only
 ```
 
 The raw entry checks the science interval and endpoint witness, acquires RF clocks from their preambles, and saves both bounded readers and a JSON fit for each acquired clock. A search with no acquired clocks produces a recording manifest with an empty clock list.
@@ -15,7 +15,7 @@ The raw entry checks the science interval and endpoint witness, acquires RF cloc
 To repeat a fit from one of the resulting clock archives, run the following command.
 
 ```bash
-PYTHONPATH=src:. python -m tools.fullsample_benchmark.fullsamp07 "$output/clock-01.npz" --output "$replay"
+PYTHONPATH=src:. python -m tools.fullsample_benchmark.fullsamp07 "$output/clock-01.npz" --output "$replay" --prefix-only
 ```
 
 An older native clock requires its matching all-placement bounded secondary-reader archive, supplied with `--bounded-reader`. A captured frame, both reader outputs, and all physical controls share a single randomly assigned receiver-time fold. Each prediction is made with that fold withheld. Outputs contain the conditional state per fold and matched and qualified totals per placement, axis and bit. Each position uses meters in ECEF at the midpoint, velocity uses meters/second, and acceleration uses meters/second².

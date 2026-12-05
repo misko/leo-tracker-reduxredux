@@ -79,6 +79,11 @@ def analyze_clock(recording, clock, slot, counter8, time_s, fold, primary, secon
         recording, slot, counter8, time_s, fold, primary, secondary
     )
     states = _states(time_s, fold, primary, secondary, clean)
+    return _grade_states(recording, clock, slot, counter8, time_s, fold, primary, secondary, clean, states)
+
+
+def _grade_states(recording, clock, slot, counter8, time_s, fold, primary, secondary, clean, states):
+    """Grade only outer-held rows for each supplied fold state on both bounded readers."""
     fitted = np.isfinite(states).all(axis=(1, 2))
     held = np.flatnonzero(clean & fitted[fold])
     dt = (time_s[held] - MIDPOINT_S)[:, None]

@@ -145,8 +145,18 @@ def test_native_inputs_use_matching_frame_slots_and_following_symbol_pn(monkeypa
 
     monkeypatch.setattr(motion_candidate.channel_reference, "grids", grid)
     monkeypatch.setattr(motion_candidate.channel_reference, "masked_products", project)
-    obs = motion_candidate.read_observations(reader, track, data, collect_fullsamp03=True)
+    obs = motion_candidate.read_observations(
+        reader, track, data, collect_fullsamp03=True, collect_fullsamp04=True
+    )
     assert len(calls) == 9
+    from tools.fullsample_benchmark.fullsamp07_iq import four_placements
+
+    for i, start in enumerate(starts):
+        expected = four_placements(reader, start + np.r_[0, offsets[i]], 0)
+        primary = np.stack([obs["fields"][a][i] for a in "xyz"], axis=1)
+        np.testing.assert_array_equal(primary.astype(np.float32), expected[0])
+        np.testing.assert_array_equal(obs["bounded_secondary_placements"][i], expected[1])
+        np.testing.assert_array_equal(obs["bounded_secondary"][i], expected[1, 0])
     result = dict(
         status="analyzed",
         slot=[0, 2],

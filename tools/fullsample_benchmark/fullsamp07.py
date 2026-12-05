@@ -1,4 +1,4 @@
-"""Run the opt-in FULLSAMP07 draft on one recorded D24 clock, without a legacy seed."""
+"""Run the production FULLSAMP07 trajectory search on a recorded D24 clock."""
 
 import argparse
 import hashlib
@@ -11,10 +11,10 @@ from pathlib import Path
 
 import numpy as np
 
-from tools.rooftop_burst_replay import fullsamp07
+from tools.rooftop_burst_replay import fullsamp07, fullsamp07_production
 
 
-def replay(native_path, bounded_reader=None):
+def replay(native_path, bounded_reader=None, *, prefix_only=False):
     raw = native_path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     with ExitStack() as files:
@@ -46,7 +46,8 @@ def replay(native_path, bounded_reader=None):
             secondary = soft[:, 1]
         else:
             raise ValueError("Supply the all-placement bounded SSS-17 reader for this native clock")
-        report = fullsamp07.analyze_clock(
+        estimator = fullsamp07 if prefix_only else fullsamp07_production
+        report = estimator.analyze_clock(
             str(native["recording"]),
             int(native["clock"]),
             *(native[key] for key in ("slot", "counter8", "time_s", "fold")),
@@ -64,14 +65,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("native", type=Path, help="one clock of native RF evidence (NPZ)")
     parser.add_argument("--bounded-reader", type=Path, help="all-placement bounded reader sidecar")
-    parser.add_argument("--output", required=True, type=Path, help="draft JSON report")
+    parser.add_argument("--output", required=True, type=Path, help="per-clock JSON report")
+    parser.add_argument(
+        "--prefix-only", action="store_true", help="replay the original symmetric prefix draft"
+    )
     args = parser.parse_args()
     output = args.output.resolve()
     if output in {path.resolve() for path in (args.native, args.bounded_reader) if path}:
         parser.error("Output and input paths overlap")
     if output.is_relative_to("/mnt/qnap01"):
         parser.error("Choose a local output directory")
-    report = replay(args.native, args.bounded_reader)
+    report = replay(args.native, args.bounded_reader, prefix_only=args.prefix_only)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=output.parent, delete=False) as handle:
         temporary = Path(handle.name)

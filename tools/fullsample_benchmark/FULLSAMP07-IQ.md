@@ -17,7 +17,7 @@ The command independently verifies the native one-second receipt, payload hashes
 
 The manifest records the source hashes, first and exclusive-end science counters, acquisition counts, axes, readers, placements and artifact hashes. Each `clock-NN.npz` has shape `(frames, 2 readers, 4 placements, 3 axes, 64 bits)` for `soft`. Bit order is LSB 0 through MSB 63. The file also stores eighth-sample counters, CFO, actual control displacements, random fold and time since capture start. Its `clock-NN-fit.json` companion stores the held frame roster, per-fold fitted trajectory and support at each placement/axis/bit. A different tuning changes physical carrier coverage. A shared processing rule does not equalize receive SNR across the band.
 
-The same fit can be rerun on an exported clock.
+Both commands use the one-second production search. They score XY, XZ and YZ proposals jointly and admit the symmetric prefix fallback when all initial pair fits are unavailable. The optional `--prefix-only` flag reproduces the historical draft. The same production fit can be rerun on an exported clock.
 
 ```sh
 PYTHONPATH=src:. OPENBLAS_NUM_THREADS=1 \

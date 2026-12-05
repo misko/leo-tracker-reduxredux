@@ -16,6 +16,7 @@ import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
 const diagnosticPlots = [
+  ["full--fullsamp07-selection.png", "FULLSAMP07 trajectory selection and XYZ agreement"],
   ["full--fullsamp06-fallback.png", "FULLSAMP06 added frames and bits"],
   ["full--xyz-decision-audit.png", "XYZ decision audit"],
   ["full--fullsamp05-fusion.png", "Upper-sign fusion"],
@@ -274,10 +275,17 @@ export function MinuteBursts() {
           {dropped != null && ` · ${dropped} dropped for receiver overflow`}</p>}
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
+          {detail.profile?.algorithm_name === "FULLSAMP07" && detail.profile.trajectory_analysis && <section className="minute-motion">
+            <h3>FULLSAMP07 · Joint XYZ trajectories</h3>
+            <p>{detail.profile.trajectory_analysis.predicted_frames} of {detail.profile.trajectory_analysis.native_frames} native frame observations
+              received a trajectory prediction. The symmetric fallback supplied {detail.profile.trajectory_analysis.source_frames?.prefix ?? 0} directly.</p>
+            <p><a href={prefix+"/artifacts/full--fullsamp07-selection.png"}>Trajectory sources and held XYZ agreement by bit</a>
+              {" · "}<a href={prefix+"/artifacts/full--fullsamp07.json"}>Per-fold trajectories, velocities and RF evidence</a></p>
+          </section>}
           {detail.profile?.algorithm_name === "FULLSAMP06" && <MinuteFallback key={detail.id}
             recording={detail.id} artifactBase={prefix+"/artifacts"}/>}
           {detail.los_metrics && <MinuteLosMotion metrics={detail.los_metrics} artifactBase={prefix+"/artifacts"}/>}
-          {detail.profile?.algorithm_name === "FULLSAMP06" && <h3>FULLSAMP05 bit estimates and ground tracks</h3>}
+          {["FULLSAMP06", "FULLSAMP07"].includes(detail.profile?.algorithm_name ?? "") && <h3>FULLSAMP05 bit estimates and ground tracks</h3>}
           <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
           {detail.ground_tracks && <MinuteGroundTracks tracks={detail.ground_tracks} artifactBase={`${prefix}/artifacts`}/>}
           {detail.xyz_decision_audit && <MinuteDecisionAudit audit={detail.xyz_decision_audit}

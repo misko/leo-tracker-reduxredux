@@ -26,6 +26,7 @@ type DecoderComparison = {
 };
 export type Profile = {
   algorithm_name: string; views: {full: View; first_half?: View; second_half?: View}; tuning: string;
+  trajectory_analysis?: {native_frames?: number; predicted_frames?: number; source_frames?: Record<string,number>};
   algorithm_comparison?: DecoderComparison;
   comparison?: {frames: {shared: number | null; full_only: number | null;
     halves_only: number | null; distinct: number | null}} | null;
@@ -100,7 +101,8 @@ export function MinuteProfile({profile}: {profile: Profile}) {
   const counts = profile.comparison?.frames;
   const displayed = profileWindows(profile);
   const hasHalves = Boolean(profile.views.first_half);
-  const hasFusion = profile.algorithm_name === "FULLSAMP05" || profile.algorithm_name === "FULLSAMP06";
+  const hasTrajectory = ["FULLSAMP06", "FULLSAMP07"].includes(profile.algorithm_name);
+  const hasFusion = profile.algorithm_name === "FULLSAMP05" || hasTrajectory;
   return <section className="minute-motion" aria-label={hasHalves ? "Full and half-window comparison" : "Full-window measurements"}>
     {hasFusion && <UpperSignResults clocks={profile.views.full.clocks}/>}
     {profile.algorithm_comparison && <DecoderResults value={profile.algorithm_comparison} duration={fullDuration(profile)}/>}
@@ -122,7 +124,7 @@ export function MinuteProfile({profile}: {profile: Profile}) {
     {displayed.map(({name,view:v,label}) => <details key={name} open={name === "full"}>
       <summary>{label} · payload and timing</summary>
       <p>Best coarse preamble sum {v.best_coarse?.toFixed(3) ?? "—"} · {v.wrong_spacing_pairs} wrong-spacing seed pairs.</p>
-      <MinuteFullsamp result={{...v, algorithm_name: profile.algorithm_name === "FULLSAMP06" ? "FULLSAMP05" : v.algorithm_name ?? profile.algorithm_name}}/>
+      <MinuteFullsamp result={{...v, algorithm_name: hasTrajectory ? "FULLSAMP05" : v.algorithm_name ?? profile.algorithm_name}}/>
       {v.clocks.map(c => <p key={c.clock}>Clock {c.clock} · {c.z_signs} conditional Z signs · {c.same_frame_xyz} complete same-frame XYZ positions</p>)}
     </details>)}
   </section>;

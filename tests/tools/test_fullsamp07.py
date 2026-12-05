@@ -172,6 +172,8 @@ def test_archived_and_direct_cli_bindings(tmp_path, monkeypatch):
     cli.main()
     direct = json.loads(result.read_bytes())
     assert direct["algorithm_name"] == "FULLSAMP07" and direct["bounded_reader_sha256"] is None
+    assert direct["schema"] != "leo.rooftop-fullsamp07-draft-clock/v1"
+    assert cli.replay(native, prefix_only=True)["schema"] == "leo.rooftop-fullsamp07-draft-clock/v1"
     assert direct["per_fold"] == archived["per_fold"]
 
 

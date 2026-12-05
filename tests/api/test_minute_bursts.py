@@ -1193,6 +1193,47 @@ def test_second_xyz_projected_with_one_science_view_and_excluded_witness(tmp_pat
             )
             assert http.get(url).status_code == 503
             save(tmp_path, f"{rpt}/sha256.json", v4_seal)
+        v5_trajectory = dict(
+            algorithm_name="FULLSAMP07",
+            profile="protected",
+            native_frames=0,
+            predicted_frames=0,
+            qualified_target_signs=0,
+            source_frames=dict.fromkeys(
+                ("XY", "XZ", "YZ", "alt_XY", "alt_XZ", "alt_YZ", "prefix", "unavailable"), 0
+            ),
+            artifact="full/fullsamp07.json",
+            figure="full/fullsamp07-selection.png",
+        )
+        v5 = dict(
+            doc,
+            schema="leo.rooftop-second-fullsamp/v5",
+            trajectory_analysis=v5_trajectory,
+            views={
+                "full": dict(
+                    full,
+                    algorithm_name="FULLSAMP07",
+                    legacy_clock_metrics_algorithm="FULLSAMP05",
+                    trajectory_analysis=v5_trajectory,
+                )
+            },
+        )
+        v5_seal = dict(seal)
+        v5_seal["summary.json"] = save(tmp_path, f"{rpt}/summary.json", v5)
+        for key in ("artifact", "figure"):
+            path = v5_trajectory[key]
+            v5_seal[path] = save(tmp_path, f"{rpt}/{path}", path.encode())
+        save(tmp_path, f"{rpt}/sha256.json", v5_seal)
+        published = http.get(url).json()
+        assert published["profile"]["algorithm_name"] == "FULLSAMP07"
+        assert published["profile"]["trajectory_analysis"] == v5_trajectory
+        assert published["fullsamp"]["algorithm_name"] == "FULLSAMP05"
+        for key in ("artifact", "figure"):
+            path = v5_trajectory[key]
+            assert http.get(url + "/artifacts/" + path.replace("/", "--")).content == path.encode()
+            save(tmp_path, f"{rpt}/sha256.json", {k: v for k, v in v5_seal.items() if k != path})
+            assert http.get(url).status_code == 503
+            save(tmp_path, f"{rpt}/sha256.json", v5_seal)
         assert save(tmp_path, f"{rpt}/summary.json", doc) == seal["summary.json"]
         save(tmp_path, f"{rpt}/sha256.json", seal)
         manifest = dict(

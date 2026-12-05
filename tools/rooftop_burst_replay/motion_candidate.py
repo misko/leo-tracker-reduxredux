@@ -116,7 +116,7 @@ def read_observations(
             if collect_fullsamp04:
                 bounded = record_soft(native, mask)
                 short_z.append(bounded["z"])
-                bounded_secondary.append(np.stack([bounded[a][0] for a in "xyz"]))
+                bounded_secondary.append(np.stack([bounded[a] for a in "xyz"], axis=1))
             following = []
             for value, bounded in ((native[1], False), (four[1], True)):
                 word = record_soft(
@@ -143,14 +143,14 @@ def read_observations(
         kept.append(index)
     kept = np.array(kept, dtype=int)
     retained = slots[kept]
+    secondary = np.asarray(bounded_secondary, dtype=np.float32).reshape(-1, 4, 3, 64)
     return dict(
         **({"fullsamp03_rows": fullsamp03_rows} if collect_fullsamp03 else {}),
         **(
             {
                 "short_z": np.asarray(short_z).reshape(len(kept), 4, 64),
-                "bounded_secondary": np.asarray(bounded_secondary, dtype=np.float32).reshape(
-                    len(kept), 3, 64
-                ),
+                "bounded_secondary": secondary[:, 0],
+                "bounded_secondary_placements": secondary,
             }
             if collect_fullsamp04
             else {}

@@ -13,6 +13,7 @@ from tools.rooftop_burst_replay import (
     field_soft,
     fullsamp04,
     fullsamp07,
+    fullsamp07_production,
     profile_source,
     sync,
 )
@@ -85,7 +86,7 @@ def extract_clock(reader, track, source, recording, clock):
     )
 
 
-def analyze(recording, output):
+def analyze(recording, output, *, prefix_only=False):
     pairs, source, receipt = profile_source.read(recording, include_fleet_context=False)
     if receipt["schema"] != profile_source.SECOND_SCHEMA:
         raise ValueError("FULLSAMP07 raw replay requires a verified one-second capture")
@@ -126,7 +127,8 @@ def analyze(recording, output):
         path = output / filename
         np.savez_compressed(path, **data)
         artifact_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-        fit = fullsamp07.analyze_clock(
+        estimator = fullsamp07 if prefix_only else fullsamp07_production
+        fit = estimator.analyze_clock(
             recording.name,
             number,
             *(data[k] for k in ("slot", "counter8", "time_s", "fold")),
@@ -162,6 +164,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", type=Path)
     parser.add_argument(
+        "--prefix-only", action="store_true", help="replay the original symmetric prefix draft"
+    )
+    parser.add_argument(
         "output", type=Path, help="new directory for the manifest and per-clock arrays"
     )
     args = parser.parse_args()
@@ -174,7 +179,7 @@ def main():
         parser.error("output already exists")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
-        result = analyze(args.recording, Path(stage))
+        result = analyze(args.recording, Path(stage), prefix_only=args.prefix_only)
         Path(stage).rename(args.output)
     print(json.dumps({"recording": result["recording"], "clocks": result["clocks"]}))
 

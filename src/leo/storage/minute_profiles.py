@@ -17,7 +17,8 @@ SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v1"
 SECOND_FS04_SCHEMA = "leo.rooftop-second-fullsamp/v2"
 SECOND_FS05_SCHEMA = "leo.rooftop-second-fullsamp/v3"
 SECOND_FS06_SCHEMA = "leo.rooftop-second-fullsamp/v4"
-WITH_FS05_PRODUCTS = {SECOND_FS05_SCHEMA, SECOND_FS06_SCHEMA}
+SECOND_FS07_SCHEMA = "leo.rooftop-second-fullsamp/v5"
+WITH_FS05_PRODUCTS = {SECOND_FS05_SCHEMA, SECOND_FS06_SCHEMA, SECOND_FS07_SCHEMA}
 SECOND_SCHEMAS = {SECOND_SCHEMA, SECOND_FS04_SCHEMA, *WITH_FS05_PRODUCTS}
 SCHEMAS = {SCHEMA, "leo.rooftop-profile-comparison/v1", *SECOND_SCHEMAS}
 RECEIPT = "spf.fixed-burst-profile-verification/v1"
@@ -58,11 +59,16 @@ SECOND_COMPARISONS = {
     SECOND_FS04_SCHEMA: ("FULLSAMP03", "FULLSAMP04"),
     SECOND_FS05_SCHEMA: ("FULLSAMP04", "FULLSAMP05"),
     SECOND_FS06_SCHEMA: ("FULLSAMP04", "FULLSAMP05"),
+    SECOND_FS07_SCHEMA: ("FULLSAMP04", "FULLSAMP05"),
 }
 FS06_FILES = {
     "full/fullsamp06.json": "FULLSAMP06 original and selected XYZ trajectories",
     "full/fullsamp06-fallback.json": "FULLSAMP06 added frames, XYZ signs and displaced controls",
     "full/fullsamp06-fallback.png": "FULLSAMP06 frame sources and fallback XYZ bit evidence",
+}
+FS07_FILES = {
+    "full/fullsamp07.json": "FULLSAMP07 trajectories, candidate sources and held XYZ signs",
+    "full/fullsamp07-selection.png": "FULLSAMP07 trajectory sources and held XYZ agreement by bit",
 }
 COMPARISON_FILES = {
     "bits_png": ("fullsamp-comparison.png", "FULLSAMP02 vs FULLSAMP03 · X and Y bit positions"),
@@ -157,6 +163,8 @@ def artifacts(seal, schema):
         labels.update(minute_los.FILES)
     if schema == SECOND_FS06_SCHEMA:
         labels.update(FS06_FILES)
+    if schema == SECOND_FS07_SCHEMA:
+        labels.update(FS07_FILES)
     if schema == SCHEMA:
         labels["window-comparison.png"] = "FULLSAMP02 · full 400 ms versus two 200 ms halves"
     for path, digest in sorted(seal.items()):
@@ -348,6 +356,35 @@ def project(report, raw, receipt, receipt_raw, seal, *, detail):
             ):
                 raise ValueError("Invalid FULLSAMP06 trajectory provenance")
             profile["trajectory_analysis"] = trajectory
+        if report["schema"] == SECOND_FS07_SCHEMA:
+            primary = "FULLSAMP07"
+            required.update(FS07_FILES)
+            trajectory = report["trajectory_analysis"]
+            counts = trajectory["source_frames"]
+            native = trajectory["native_frames"]
+            predicted = trajectory["predicted_frames"]
+            qualified = trajectory["qualified_target_signs"]
+            if (
+                trajectory["algorithm_name"] != primary
+                or not isinstance(trajectory["profile"], str)
+                or not trajectory["profile"]
+                or trajectory["artifact"] != "full/fullsamp07.json"
+                or trajectory["figure"] != "full/fullsamp07-selection.png"
+                or report["views"]["full"]["trajectory_analysis"] != trajectory
+                or report["views"]["full"]["legacy_clock_metrics_algorithm"] != candidate
+                or set(counts)
+                != {"XY", "XZ", "YZ", "alt_XY", "alt_XZ", "alt_YZ", "prefix", "unavailable"}
+                or any(
+                    type(n) is not int or n < 0
+                    for n in (native, predicted, qualified, *counts.values())
+                )
+                or sum(counts.values()) != native
+                or predicted != native - counts["unavailable"]
+                or native > full["accepted_frames"]
+                or qualified > predicted * 192
+            ):
+                raise ValueError("Invalid FULLSAMP07 trajectory provenance")
+            profile["trajectory_analysis"] = trajectory
         if not (
             comparison["schema"] == "leo.rooftop-fullsamp-comparison/v1"
             and comparison["view"] == "full"
@@ -383,7 +420,7 @@ def project(report, raw, receipt, receipt_raw, seal, *, detail):
         channel=source["channel"],
         fullsamp=dict(
             algorithm_name="FULLSAMP05"
-            if report["schema"] == SECOND_FS06_SCHEMA
+            if report["schema"] in (SECOND_FS06_SCHEMA, SECOND_FS07_SCHEMA)
             else profile["algorithm_name"],
             **{k: full[k] for k in ("clocks", "confirmed_ids", "bits_png", "status")},
         ),

@@ -155,6 +155,23 @@ it.each([["xyz",1342343748,56,"Reference XYZ"], ["xyz_direct",1341810376,56,"Dir
   }
 );
 
+it("shows the FULLSAMP07 prediction coverage and its sealed evidence", async () => {
+  const full={algorithm_name:"FULLSAMP07",duration_ms:1000,status:"measured",clocks:[],clock_count:0,
+    coarse_peaks:0,seed_pairs:0,accepted_frames:24,eligible_frames:24,wrong_spacing_pairs:0,confirmed_ids:[]};
+  const profile={algorithm_name:"FULLSAMP07",tuning:"xyz",views:{full},trajectory_analysis:{
+    predicted_frames:20,native_frames:24,source_frames:{prefix:3}}};
+  const name="full--fullsamp07-selection.png";
+  const images=[{name,kind:"png",label:"FULLSAMP07 trajectory sources and held XYZ agreement by bit"}];
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
+    ? {items:[{...row,profile}]} : {...row,profile,recording,report:{artifacts:images,clocks:[]}}})));
+  render(<MinuteBursts/>);
+  expect(await screen.findByText(/20 of 24 native frame observations/)).toHaveTextContent(/fallback supplied 3/);
+  expect(screen.getByRole("link",{name:"Per-fold trajectories, velocities and RF evidence"}))
+    .toHaveAttribute("href",base+"/"+id+"/artifacts/full--fullsamp07.json");
+  fireEvent.click(screen.getByRole("button",{name:"FULLSAMP07 trajectory selection and XYZ agreement"}));
+  expect(screen.getByRole("img",{name:images[0].label})).toHaveAttribute("src",base+"/"+id+"/artifacts/"+name);
+});
+
 it.each(["measured","no_clock"])("opens FULLSAMP05 diagnostics and the optional decision audit on a %s scan", async status => {
   const counts={baseline:40,added:10,promoted:50,strict_added:4};
   const clocks=status === "measured" ? [{clock:1,accepted_frames:2,identity:{id_bits:0,id_word:null},

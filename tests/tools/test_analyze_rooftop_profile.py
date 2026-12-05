@@ -317,10 +317,12 @@ def test_promoted_profile_keeps_duration_comparison_on_the_reference(tmp_path, m
     assert profile.run(recording, dest) == report
 
 
-@pytest.mark.parametrize("shadow", [False, True])
+@pytest.mark.parametrize("algorithm", ["FULLSAMP07", "FULLSAMP06", "shadow"])
 def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
-    tmp_path, monkeypatch, shadow
+    tmp_path, monkeypatch, algorithm
 ):
+    shadow = algorithm == "shadow"
+    replay06 = algorithm == "FULLSAMP06"
     recording, dest = tmp_path / "recording", tmp_path / "report"
     source = dict(manifest_sha256="a" * 64, sample_rate_hz=40, capture_first_sample_sequence=841)
     receipt = dict(
@@ -335,8 +337,9 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
 
     def fake_view(burst, output, samples, view, stats, **kwargs):
         assert kwargs["second_diagnostics"] is True and kwargs["release05"] is True
-        assert kwargs["shadow06"] == []
-        assert kwargs["default06"] is (not shadow)
+        assert kwargs["shadow06"] == ([] if shadow or replay06 else None)
+        assert kwargs["selected07"] == (None if shadow or replay06 else [])
+        assert kwargs["default06"] is replay06
         assert len(samples) == 40 and view["midpoint_s_from_capture"] == 0.5
         for name in (
             "models-and-orbit.png",
@@ -373,14 +376,16 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
 
     monkeypatch.setattr(profile, "analyze_view", fake_view)
     monkeypatch.setattr(profile.profile_diagnostics, "publish", fake_diagnostics)
-    report = profile.run(recording, dest, station_root=tmp_path, fullsamp06_shadow=shadow)
+    report = profile.run(
+        recording, dest, station_root=tmp_path, fullsamp06_shadow=shadow, replay06=replay06
+    )
     artifact = dest / "full/fullsamp06-shadow.json"
     assert artifact.is_file() == shadow
     if shadow:
         side = json.loads(artifact.read_bytes())
         assert side["profile"] == "velocity_raw_deep" and side["clocks"] == []
         assert side["source_manifest_sha256"] == source["manifest_sha256"]
-    else:
+    elif replay06:
         ledger = json.loads((dest / "full/fullsamp06.json").read_bytes())
         assert ledger["algorithm_name"] == report["views"]["full"]["algorithm_name"] == "FULLSAMP06"
         assert ledger["clocks"] == []
@@ -392,6 +397,18 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
         assert (dest / report["trajectory_analysis"]["evidence"]).is_file()
         with pytest.raises(ValueError, match="shadow"):
             profile.run(recording, dest, fullsamp06_shadow=True)
+    else:
+        selection = report["trajectory_analysis"]
+        assert selection["algorithm_name"] == "FULLSAMP07"
+        assert report["views"]["full"]["legacy_clock_metrics_algorithm"] == "FULLSAMP05"
+        assert selection["predicted_frames"] == selection["native_frames"] == 0
+        ledger = json.loads((dest / selection["artifact"]).read_bytes())
+        assert ledger["clocks"] == []
+        assert ledger["source_manifest_sha256"] == source["manifest_sha256"]
+        with Image.open(dest / selection["figure"]) as figure:
+            figure.verify()
+        with pytest.raises(ValueError, match="another algorithm"):
+            profile.run(recording, dest, replay06=True)
     assert {
         "full/carrier-doppler.png",
         "full/frame-stretch.png",
@@ -402,7 +419,13 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
         "full/velocity-diagnostics.json",
         *profile.los_publication.contract.ASSETS,
     } <= set(json.loads((dest / "sha256.json").read_bytes()))
-    assert report["schema"] == (profile.SECOND_SCHEMA if shadow else profile.FS06_SECOND_SCHEMA)
+    assert report["schema"] == (
+        profile.SECOND_SCHEMA
+        if shadow
+        else profile.FS06_SECOND_SCHEMA
+        if replay06
+        else profile.FS07_SECOND_SCHEMA
+    )
     assert set(report["views"]) == {"full"}
     assert "comparison" not in report
     comparison = report["algorithm_comparison"]
