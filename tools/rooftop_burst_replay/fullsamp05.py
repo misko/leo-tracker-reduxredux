@@ -128,6 +128,7 @@ def analyze(
     pregate=None,
     reader=None,
     shadow06=None,
+    default06=False,
 ):
     """Analyze one native clock at fixed D24 without combining observations between clocks."""
     from . import fs05_diagnostics
@@ -176,7 +177,8 @@ def analyze(
                 time,
                 fold,
                 soft.reshape(len(slot), 2, 4, 3, 64),
-                profile=fullsamp06.RECOMMENDED,
+                profile=fullsamp06.RECOMMENDED if default06 else fullsamp06.ORIGINAL_PROFILE,
+                bounded_secondary=observations["bounded_secondary"] if default06 else None,
             )
         )
     core, strict = windows.proposals(soft, time, fold)

@@ -100,10 +100,11 @@ export function MinuteProfile({profile}: {profile: Profile}) {
   const counts = profile.comparison?.frames;
   const displayed = profileWindows(profile);
   const hasHalves = Boolean(profile.views.first_half);
+  const hasFusion = profile.algorithm_name === "FULLSAMP05" || profile.algorithm_name === "FULLSAMP06";
   return <section className="minute-motion" aria-label={hasHalves ? "Full and half-window comparison" : "Full-window measurements"}>
-    {profile.algorithm_name === "FULLSAMP05" && <UpperSignResults clocks={profile.views.full.clocks}/>}
+    {hasFusion && <UpperSignResults clocks={profile.views.full.clocks}/>}
     {profile.algorithm_comparison && <DecoderResults value={profile.algorithm_comparison} duration={fullDuration(profile)}/>}
-    {profile.algorithm_name === "FULLSAMP05" ? <MinuteFs04Benchmark/> :
+    {hasFusion ? <MinuteFs04Benchmark/> :
       profile.algorithm_name === "FULLSAMP04" ? <MinuteFs03Benchmark/> : <MinuteFs02Benchmark/>}
     <h3>{hasHalves ? (profile.algorithm_comparison ? "Full 400 ms and independent 200 ms halves" :
       `${profile.algorithm_name} · 400 ms and independent 200 ms halves`) : "One-second XYZ capture"}</h3>
@@ -121,7 +122,7 @@ export function MinuteProfile({profile}: {profile: Profile}) {
     {displayed.map(({name,view:v,label}) => <details key={name} open={name === "full"}>
       <summary>{label} · payload and timing</summary>
       <p>Best coarse preamble sum {v.best_coarse?.toFixed(3) ?? "—"} · {v.wrong_spacing_pairs} wrong-spacing seed pairs.</p>
-      <MinuteFullsamp result={{...v, algorithm_name: v.algorithm_name ?? profile.algorithm_name}}/>
+      <MinuteFullsamp result={{...v, algorithm_name: profile.algorithm_name === "FULLSAMP06" ? "FULLSAMP05" : v.algorithm_name ?? profile.algorithm_name}}/>
       {v.clocks.map(c => <p key={c.clock}>Clock {c.clock} · {c.z_signs} conditional Z signs · {c.same_frame_xyz} complete same-frame XYZ positions</p>)}
     </details>)}
   </section>;

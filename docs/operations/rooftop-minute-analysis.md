@@ -1,8 +1,8 @@
 # Rooftop 60 MS/s analysis
 
-The station publishes **FULLSAMP05 for every newly analyzed one-second scan**. The 400 ms profile uses FULLSAMP03 and the 200 ms receiver uses FULLSAMP02. Historical reports carry their original decoder, schema and artifact digests.
+The station publishes **FULLSAMP06 for newly analyzed one-second scans**. Its default trajectory uses the original joint fit with a soft orbital prior. If that fit has no starting state on an eligible fold, a symmetric XYZ search can supply the trajectory for that fold. Each clock retains its four random folds. The 400 ms profile uses FULLSAMP03 and the 200 ms receiver uses FULLSAMP02. Historical reports carry their original decoder, schema and artifact digests.
 
-For optional one-second replay with the joint XYZ motion candidate and six matched benchmark profiles, see the [FULLSAMP06 replay guide](fullsamp06-shadow.md).
+In the scan detail, the FULLSAMP06 fallback panel lists the native frame slots it added. For each axis it shows which of the 64 predicted signs agreed or disagreed with qualifying RF reads, and which had insufficient evidence. The full joint positions, velocities, accelerations, sample counters and reasons for abstaining are in `full/fullsamp06.json`. The historical X/Y motion, conditional Z, upper-sign and map panels use the FULLSAMP05 diagnostics. [FULLSAMP06 replay guide](fullsamp06-shadow.md)
 
 The channel 2 recorder rotates between the reference IF of 1,342,343,750 Hz with 56 MHz RF bandwidth, the direct XYZ IF of 1,341,810,378 Hz with 56 MHz bandwidth, and the same direct IF with 49.68 MHz bandwidth. Each fixed-frequency acquisition contains 40 science refills and a separate endpoint witness. The station records 60 MS/s complex at 30 dB manual gain. Its capture timer checks the publication backlog before admitting a new triplet. The publisher analyzes the verified science refills and atomically seals reports under `/srv/bulk/leo/rooftop-minute/reports`.
 

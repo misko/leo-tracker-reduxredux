@@ -1149,6 +1149,52 @@ def test_second_xyz_projected_with_one_science_view_and_excluded_witness(tmp_pat
         save(tmp_path, f"{rpt}/sha256.json", seal)
         detail = http.get(url).json()
         assert detail["profile"]["algorithm_name"] == "FULLSAMP05"
+        # The v4 full-window primary reuses its earlier decoder comparison and clock diagnostics.
+        trajectory = dict(
+            algorithm_name="FULLSAMP06",
+            profile="original-first",
+            artifact="full/fullsamp06.json",
+            evidence="full/fullsamp06-fallback.json",
+            figure="full/fullsamp06-fallback.png",
+        )
+        v4 = dict(
+            doc,
+            schema="leo.rooftop-second-fullsamp/v4",
+            trajectory_analysis=trajectory,
+            views={
+                "full": dict(
+                    full,
+                    algorithm_name="FULLSAMP06",
+                    legacy_clock_metrics_algorithm="FULLSAMP05",
+                    trajectory_analysis=trajectory,
+                )
+            },
+        )
+        v4_seal = dict(seal)
+        v4_seal["summary.json"] = save(tmp_path, f"{rpt}/summary.json", v4)
+        for key in ("artifact", "evidence", "figure"):
+            path = trajectory[key]
+            v4_seal[path] = save(tmp_path, f"{rpt}/{path}", path.encode())
+        save(tmp_path, f"{rpt}/sha256.json", v4_seal)
+        published = http.get(url).json()
+        assert published["profile"]["algorithm_name"] == "FULLSAMP06"
+        assert published["profile"]["algorithm_comparison"]["candidate"] == "FULLSAMP05"
+        assert published["fullsamp"]["algorithm_name"] == "FULLSAMP05"
+        assert published["profile"]["trajectory_analysis"] == trajectory
+        for key in ("artifact", "evidence", "figure"):
+            assert (
+                http.get(url + "/artifacts/" + trajectory[key].replace("/", "--")).content
+                == trajectory[key].encode()
+            )
+            save(
+                tmp_path,
+                f"{rpt}/sha256.json",
+                {k: v for k, v in v4_seal.items() if k != trajectory[key]},
+            )
+            assert http.get(url).status_code == 503
+            save(tmp_path, f"{rpt}/sha256.json", v4_seal)
+        assert save(tmp_path, f"{rpt}/summary.json", doc) == seal["summary.json"]
+        save(tmp_path, f"{rpt}/sha256.json", seal)
         manifest = dict(
             schema="leo.rooftop-ground-tracks/v1",
             recording=ID,

@@ -11,10 +11,12 @@ import {MinuteByteOffsets, type ByteOffsets} from "./MinuteByteOffsets";
 import {MinuteDecisionAudit, type DecisionAudit} from "./MinuteDecisionAudit";
 import {MinuteGroundTracks, type GroundTracks} from "./MinuteGroundTracks";
 import {MinuteLosMotion, type LosMetrics} from "./MinuteLosMotion";
+import {MinuteFallback} from "./MinuteFallback";
 import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
 const diagnosticPlots = [
+  ["full--fullsamp06-fallback.png", "FULLSAMP06 added frames and bits"],
   ["full--xyz-decision-audit.png", "XYZ decision audit"],
   ["full--fullsamp05-fusion.png", "Upper-sign fusion"],
   ["full--fullsamp05-motion.png", "Motion signs"],
@@ -272,7 +274,10 @@ export function MinuteBursts() {
           {dropped != null && ` · ${dropped} dropped for receiver overflow`}</p>}
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
+          {detail.profile?.algorithm_name === "FULLSAMP06" && <MinuteFallback key={detail.id}
+            recording={detail.id} artifactBase={prefix+"/artifacts"}/>}
           {detail.los_metrics && <MinuteLosMotion metrics={detail.los_metrics} artifactBase={prefix+"/artifacts"}/>}
+          {detail.profile?.algorithm_name === "FULLSAMP06" && <h3>FULLSAMP05 bit estimates and ground tracks</h3>}
           <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
           {detail.ground_tracks && <MinuteGroundTracks tracks={detail.ground_tracks} artifactBase={`${prefix}/artifacts`}/>}
           {detail.xyz_decision_audit && <MinuteDecisionAudit audit={detail.xyz_decision_audit}

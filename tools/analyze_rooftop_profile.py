@@ -46,6 +46,7 @@ from tools.rooftop_burst_replay.payload import FractionalFields, wide  # noqa: E
 SCHEMA = "leo.rooftop-profile-comparison/v2"
 PREVIOUS_SCHEMA = "leo.rooftop-profile-comparison/v1"
 SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v3"
+FS06_SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v4"
 FS04_SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v2"
 PREVIOUS_SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v1"
 
@@ -140,6 +141,7 @@ def promote_second_clock(
     observation_sink=None,
     fusion_clocks=None,
     shadow06=None,
+    default06=False,
     offset_clocks=None,
     decision_clocks=None,
     pregate=None,
@@ -214,6 +216,7 @@ def promote_second_clock(
                 pregate=pregate,
                 reader=reader,
                 shadow06=shadow06,
+                default06=default06,
             )
         )
     starts = [
@@ -265,6 +268,7 @@ def analyze_view(
     observation_sink=None,
     release05=False,
     shadow06=None,
+    default06=False,
 ):
     if promoted is None:
         promoted = source["view"] == "full"
@@ -436,6 +440,7 @@ def analyze_view(
                     observation_sink=observation_sink,
                     fusion_clocks=fusion_clocks,
                     shadow06=shadow06,
+                    default06=default06,
                     offset_clocks=offset_clocks,
                     decision_clocks=decision_clocks,
                     pregate=pregate,
@@ -560,7 +565,7 @@ def verify(output, source, *, one_second=False, fullsamp06_shadow=False):
     doc = json.loads((output / "summary.json").read_bytes())
     saved = json.loads((output / "sha256.json").read_bytes())
     expected = (
-        (PREVIOUS_SECOND_SCHEMA, FS04_SECOND_SCHEMA, SECOND_SCHEMA)
+        (PREVIOUS_SECOND_SCHEMA, FS04_SECOND_SCHEMA, SECOND_SCHEMA, FS06_SECOND_SCHEMA)
         if one_second
         else (PREVIOUS_SCHEMA, SCHEMA)
     )
@@ -573,6 +578,10 @@ def verify(output, source, *, one_second=False, fullsamp06_shadow=False):
         raise ValueError("profile report source or artifact seal mismatch")
     if fullsamp06_shadow and "full/fullsamp06-shadow.json" not in saved:
         raise ValueError("Existing report has no FULLSAMP06 shadow. Use a new output directory.")
+    if doc["schema"] == FS06_SECOND_SCHEMA and not {
+        "full/fullsamp06.json", "full/fullsamp06-fallback.json", "full/fullsamp06-fallback.png",
+    } <= saved.keys():
+        raise ValueError("FULLSAMP06 report is missing its sealed trajectory evidence")
     return doc
 
 
@@ -596,7 +605,8 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
         stage.mkdir()
         views = {}
         block_cache = None if one_second else {}
-        shadow06 = [] if fullsamp06_shadow else None
+        shadow06 = [] if one_second else None
+        default06 = one_second and not fullsamp06_shadow
         for name, samples, view, stats in profile_source.views(pairs, source, receipt):
             (stage / name).mkdir()
             views[name] = analyze_view(
@@ -609,9 +619,10 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
                 second_diagnostics=one_second and name == "full",
                 release05=one_second and name == "full",
                 shadow06=shadow06 if name == "full" else None,
+                default06=default06 and name == "full",
             )
         result = dict(
-            schema=SECOND_SCHEMA if one_second else SCHEMA,
+            schema=FS06_SECOND_SCHEMA if default06 else SECOND_SCHEMA if one_second else SCHEMA,
             source=source,
             views=views,
             status=views["full"]["status"],
@@ -625,18 +636,17 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
         primary = views["full"]["clocks"]
         references = [dict(c, motion=c["reference_motion"]) for c in primary]
         if one_second:
-            if shadow06 is not None:
-                if [c["clock"] for c in shadow06] != [c["clock"] for c in primary]:
-                    raise ValueError("FULLSAMP06 shadow and FULLSAMP05 clock rosters differ")
-                from tools.rooftop_burst_replay import fullsamp06
-
+            if [c["clock"] for c in shadow06] != [c["clock"] for c in primary]:
+                raise ValueError("FULLSAMP06 and FULLSAMP05 clock rosters differ")
+            from tools.rooftop_burst_replay import fullsamp06
+            if fullsamp06_shadow:
                 write(
                     stage / "full/fullsamp06-shadow.json",
                     dict(
                         schema="leo.rooftop-fullsamp06-shadow/v1",
                         algorithm_name=fullsamp06.ALGORITHM,
                         method=fullsamp06.METHOD,
-                        profile=fullsamp06.RECOMMENDED,
+                        profile=fullsamp06.ORIGINAL_PROFILE,
                         baseline_algorithm="FULLSAMP05",
                         recording=burst.name,
                         source_manifest_sha256=source["manifest_sha256"],
@@ -666,6 +676,35 @@ def run(burst, output, *, allow_development=False, station_root=None, fullsamp06
                 # The heavy workers finish out of acquisition order. Mark before rename so a
                 # publisher restart cannot lose the request to complete the paired metrics.
                 los_publication.mark_pending(station_root, burst.name, lookup["pending"])
+            if default06:
+                from tools.rooftop_burst_replay import fullsamp06_publication
+
+                trajectory = dict(
+                    algorithm_name=fullsamp06.ALGORITHM,
+                    profile=fullsamp06.RECOMMENDED,
+                    artifact="full/fullsamp06.json",
+                    evidence="full/fullsamp06-fallback.json",
+                    figure="full/fullsamp06-fallback.png",
+                )
+                write(stage / trajectory["artifact"], dict(
+                    schema="leo.rooftop-fullsamp06/v1",
+                    algorithm_name=fullsamp06.ALGORITHM,
+                    profile=fullsamp06.RECOMMENDED,
+                    original_profile=fullsamp06.ORIGINAL_PROFILE,
+                    recording=burst.name,
+                    source_manifest_sha256=source["manifest_sha256"],
+                    clocks=shadow06,
+                ))
+                fullsamp06_publication.publish(stage / "full", burst.name, shadow06)
+                result["trajectory_analysis"] = trajectory
+                views["full"].update(
+                    algorithm_name=fullsamp06.ALGORITHM,
+                    legacy_clock_metrics_algorithm=fullsamp05.ALGORITHM,
+                    trajectory_analysis=trajectory,
+                )
+                write(stage / "full/fullsamp.json", dict(
+                    schema="leo.rooftop-profile-fullsamp/v5", **views["full"]
+                ))
         else:
             result["algorithm_comparison"] = fullsamp_comparison.publish(
                 stage, burst.name, references, primary, window_ms=400
@@ -699,7 +738,7 @@ def main():
     parser.add_argument(
         "--fullsamp06-shadow",
         action="store_true",
-        help="include the candidate XYZ estimator on the one-second FULLSAMP05 clock roster",
+        help="replay the historical FULLSAMP05 report with its original FULLSAMP06 shadow",
     )
     args = parser.parse_args()
     result = run(

@@ -1,16 +1,18 @@
-# FULLSAMP06 one-second candidate
+# FULLSAMP06 one-second trajectories
 
-The opt-in receiver fits each FULLSAMP05 clock with a joint Earth-fixed X/Y/Z trajectory. Its recommended profile, `velocity_raw_deep`, admits a second X/Y velocity seed after a training-only comparison, then refines midpoint position and velocity using the original signed carrier projections. The production capture and publication jobs continue to run FULLSAMP05.
+The scheduled receiver fits each acquired clock with an Earth-fixed X/Y/Z trajectory. The default profile is `original_first_symmetric_xyz`. It keeps each available `velocity_raw_deep` fold state, including its soft orbital prior and its training-only alternate X/Y velocity seed. On an eligible fold without a paired original seed it tries the symmetric coordinate-prefix search with amplitude-bounded signs on all three axes. Each complete fit supplies all three coordinates for that held fold. Both searches use only training-fold RF data, site geometry and common orbital physics.
+
+The original search seeds X and Y from RF, proposes Z on ellipsoidal height shells, and derives candidate Vz from tangency and an allowed height rate. Its alternative velocity seed also starts with X and Y. Later refinement applies the same grid to all axes. The fallback starts from measured coordinate bits on each of X, Y and Z and uses the same search and scoring rules for each. The reference reader used to **grade** predictions preserves the original short-preamble readout, phase-normalized for X/Y and amplitude-bounded for Z. The axes also occupy distinct carriers in the recorded passband.
 
 ## Replay
 
 Use the station Python environment, with NumPy and a C++17 compiler on PATH. The C++ scorer builds in a temporary directory. For verified one-second rooftop IQ, give the existing profile analyzer a fresh output directory.
 
 ```sh
-python -m tools.analyze_rooftop_profile "$recording" --output "$new_report" --fullsamp06-shadow
+python -m tools.analyze_rooftop_profile "$recording" --output "$new_report"
 ```
 
-The analyzer writes its regular FULLSAMP05 report plus `full/fullsamp06-shadow.json`. The report seal covers both. The side file identifies each clock and each scored frame by slot and eighth-sample hardware counter, and includes the source capture manifest hash. A recording with no acquired clock has an empty clock list. Frames without complete nominal D24 observations for both phase readers and the three control placements remain outside the paired test.
+The analyzer seals the authoritative joint ledger in `full/fullsamp06.json`, alongside `full/fullsamp06-fallback.json` and its PNG. Read each clock's `trajectory` for selected fold states, frame sources and joint positions. For added frames the evidence includes nominal target qualifying/matched masks (bit 63 through bit 0), and totals for the target and three displaced controls. A sign match is one held RF observation. Population-supported bit indices require a separate comparison over recordings. A scan with no acquisition has an empty clock list. Frames without complete nominal D24 observations for both phase readers and the three control placements remain outside the paired test. To reproduce the historical shadow experiment in a fresh directory, pass `--fullsamp06-shadow`.
 
 For an exported native D24 clock, select a candidate profile through the benchmark CLI.
 

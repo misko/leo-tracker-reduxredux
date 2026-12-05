@@ -407,10 +407,10 @@ class MinuteBurstStore:
                     detail=detail,
                 )
             )
-            if detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
+            if detail and report["schema"] in minute_profiles.WITH_FS05_PRODUCTS:
                 self._add_ground_tracks(burst, result, seal)
                 self._add_los(burst, result, seal, state["capture_manifest_sha256"])
-            if offset_detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
+            if offset_detail and report["schema"] in minute_profiles.WITH_FS05_PRODUCTS:
                 clocks = report["views"]["full"]["clocks"]
 
                 def read(filename):
@@ -880,8 +880,11 @@ class MinuteBurstStore:
                 if not assets:
                     continue
                 item = self._entry(burst, detail=False)
-                if (item.get("profile") or {}).get("algorithm_name") != "FULLSAMP05":
-                    raise ValueError("LOS trend record lacks a verified FULLSAMP05 profile")
+                if (item.get("profile") or {}).get("algorithm_name") not in (
+                    "FULLSAMP05",
+                    "FULLSAMP06",
+                ):
+                    raise ValueError("LOS trend record lacks a verified line-of-sight profile")
                 yield (
                     burst,
                     self._json("states", burst + ".json")["capture_manifest_sha256"],

@@ -335,7 +335,8 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
 
     def fake_view(burst, output, samples, view, stats, **kwargs):
         assert kwargs["second_diagnostics"] is True and kwargs["release05"] is True
-        assert kwargs["shadow06"] == ([] if shadow else None)
+        assert kwargs["shadow06"] == []
+        assert kwargs["default06"] is (not shadow)
         assert len(samples) == 40 and view["midpoint_s_from_capture"] == 0.5
         for name in (
             "models-and-orbit.png",
@@ -380,6 +381,15 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
         assert side["profile"] == "velocity_raw_deep" and side["clocks"] == []
         assert side["source_manifest_sha256"] == source["manifest_sha256"]
     else:
+        ledger = json.loads((dest / "full/fullsamp06.json").read_bytes())
+        assert ledger["algorithm_name"] == report["views"]["full"]["algorithm_name"] == "FULLSAMP06"
+        assert ledger["clocks"] == []
+        assert ledger["profile"] == "original_first_symmetric_xyz"
+        assert report["trajectory_analysis"]["profile"] == ledger["profile"]
+        assert report["views"]["full"]["legacy_clock_metrics_algorithm"] == "FULLSAMP05"
+        with Image.open(dest / report["trajectory_analysis"]["figure"]) as fallback_figure:
+            fallback_figure.verify()
+        assert (dest / report["trajectory_analysis"]["evidence"]).is_file()
         with pytest.raises(ValueError, match="shadow"):
             profile.run(recording, dest, fullsamp06_shadow=True)
     assert {
@@ -392,7 +402,8 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(
         "full/velocity-diagnostics.json",
         *profile.los_publication.contract.ASSETS,
     } <= set(json.loads((dest / "sha256.json").read_bytes()))
-    assert report["schema"] == profile.SECOND_SCHEMA and set(report["views"]) == {"full"}
+    assert report["schema"] == (profile.SECOND_SCHEMA if shadow else profile.FS06_SECOND_SCHEMA)
+    assert set(report["views"]) == {"full"}
     assert "comparison" not in report
     comparison = report["algorithm_comparison"]
     assert (comparison["baseline"], comparison["candidate"]) == ("FULLSAMP04", "FULLSAMP05")

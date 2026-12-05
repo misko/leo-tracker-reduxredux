@@ -61,6 +61,7 @@ def read_observations(
     prefix_following = {"x": [], "y": []}
     fullsamp03_rows = []
     short_z = []
+    bounded_secondary = []
     lo, hi = channel_reference.FRACTIONAL_APERTURE
     for index, slot in enumerate(slots):
         if not np.isfinite(shifts[index]).all():
@@ -113,7 +114,9 @@ def read_observations(
             native = np.stack((*short[0], short[1][0], short[2][0]))
             common = record_soft(native, mask, bounded=False)
             if collect_fullsamp04:
-                short_z.append(record_soft(native, mask)["z"])
+                bounded = record_soft(native, mask)
+                short_z.append(bounded["z"])
+                bounded_secondary.append(np.stack([bounded[a][0] for a in "xyz"]))
             following = []
             for value, bounded in ((native[1], False), (four[1], True)):
                 word = record_soft(
@@ -143,7 +146,14 @@ def read_observations(
     return dict(
         **({"fullsamp03_rows": fullsamp03_rows} if collect_fullsamp03 else {}),
         **(
-            {"short_z": np.asarray(short_z).reshape(len(kept), 4, 64)} if collect_fullsamp04 else {}
+            {
+                "short_z": np.asarray(short_z).reshape(len(kept), 4, 64),
+                "bounded_secondary": np.asarray(bounded_secondary, dtype=np.float32).reshape(
+                    len(kept), 3, 64
+                ),
+            }
+            if collect_fullsamp04
+            else {}
         ),
         **(
             dict(

@@ -9,7 +9,8 @@ ALGORITHM = "FULLSAMP06"
 METHOD = "joint-xyz-d24-crossfit-v1"
 STEPS_M = (0.0625, 0.015625, 0.00390625, 0.0009765625, 0.000244140625)
 EXTRA_STEPS_M = tuple(STEPS_M[-1] / 4**i for i in range(1, 12))
-RECOMMENDED = "velocity_raw_deep"
+ORIGINAL_PROFILE = "velocity_raw_deep"
+RECOMMENDED = "original_first_symmetric_xyz"
 # (second velocity seed, eleven extra grid steps, calibrated low-carrier weights)
 PROFILES = {
     "refined": (False, False, False),
@@ -17,6 +18,7 @@ PROFILES = {
     "velocity": (True, False, False),
     "both": (True, True, True),
     "raw_deep": (False, True, False),
+    ORIGINAL_PROFILE: (True, True, False),
     RECOMMENDED: (True, True, False),
 }
 PLACEMENTS = ("target", "following_symbol", "displaced_342us", "displaced_620us")
@@ -119,7 +121,17 @@ def _direct_counts(observed, model):
 
 
 def analyze_clock(
-    recording, clock, slot, counter8, time, fold, soft, *, seeds=None, profile=RECOMMENDED
+    recording,
+    clock,
+    slot,
+    counter8,
+    time,
+    fold,
+    soft,
+    *,
+    seeds=None,
+    profile=RECOMMENDED,
+    bounded_secondary=None,
 ):
     """Emit random-held XYZ predictions and matched RF agreement counts for each placement."""
     slot, counter8, time, fold = map(np.asarray, (slot, counter8, time, fold))
@@ -226,7 +238,7 @@ def analyze_clock(
             ("candidate_loss_vs_refined", qualified & ~trial & after),
         )
     }
-    return dict(
+    result = dict(
         schema="leo.rooftop-fullsamp06-shadow-clock/v1",
         algorithm_name=ALGORITHM,
         method=METHOD,
@@ -260,3 +272,15 @@ def analyze_clock(
             else {}
         ),
     )
+    if profile == RECOMMENDED:
+        from . import fullsamp06_trajectory
+
+        result.update(
+            schema="leo.rooftop-fullsamp06-clock/v2",
+            method="original-first-symmetric-xyz-d24-v1",
+            original_profile=ORIGINAL_PROFILE,
+            trajectory=fullsamp06_trajectory.select(
+                result, time, fold, soft, bounded_secondary, OFFSETS, STEPS_M + EXTRA_STEPS_M
+            ),
+        )
+    return result

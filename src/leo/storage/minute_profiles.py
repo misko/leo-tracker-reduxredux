@@ -16,7 +16,9 @@ SCHEMA = "leo.rooftop-profile-comparison/v2"
 SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v1"
 SECOND_FS04_SCHEMA = "leo.rooftop-second-fullsamp/v2"
 SECOND_FS05_SCHEMA = "leo.rooftop-second-fullsamp/v3"
-SECOND_SCHEMAS = {SECOND_SCHEMA, SECOND_FS04_SCHEMA, SECOND_FS05_SCHEMA}
+SECOND_FS06_SCHEMA = "leo.rooftop-second-fullsamp/v4"
+WITH_FS05_PRODUCTS = {SECOND_FS05_SCHEMA, SECOND_FS06_SCHEMA}
+SECOND_SCHEMAS = {SECOND_SCHEMA, SECOND_FS04_SCHEMA, *WITH_FS05_PRODUCTS}
 SCHEMAS = {SCHEMA, "leo.rooftop-profile-comparison/v1", *SECOND_SCHEMAS}
 RECEIPT = "spf.fixed-burst-profile-verification/v1"
 SECOND_RECEIPT = "spf.fixed-direct-async-verification/v1"
@@ -55,6 +57,12 @@ FS05_OPTIONAL_FILES = {
 SECOND_COMPARISONS = {
     SECOND_FS04_SCHEMA: ("FULLSAMP03", "FULLSAMP04"),
     SECOND_FS05_SCHEMA: ("FULLSAMP04", "FULLSAMP05"),
+    SECOND_FS06_SCHEMA: ("FULLSAMP04", "FULLSAMP05"),
+}
+FS06_FILES = {
+    "full/fullsamp06.json": "FULLSAMP06 original and selected XYZ trajectories",
+    "full/fullsamp06-fallback.json": "FULLSAMP06 added frames, XYZ signs and displaced controls",
+    "full/fullsamp06-fallback.png": "FULLSAMP06 frame sources and fallback XYZ bit evidence",
 }
 COMPARISON_FILES = {
     "bits_png": ("fullsamp-comparison.png", "FULLSAMP02 vs FULLSAMP03 · X and Y bit positions"),
@@ -143,15 +151,17 @@ def artifacts(seal, schema):
             labels[filename] = label.replace(
                 "FULLSAMP02 vs FULLSAMP03", f"{baseline} vs {candidate}"
             )
-    if schema == SECOND_FS05_SCHEMA:
+    if schema in WITH_FS05_PRODUCTS:
         labels.update(FS05_FILES)
         labels.update(FS05_OPTIONAL_FILES)
         labels.update(minute_los.FILES)
+    if schema == SECOND_FS06_SCHEMA:
+        labels.update(FS06_FILES)
     if schema == SCHEMA:
         labels["window-comparison.png"] = "FULLSAMP02 · full 400 ms versus two 200 ms halves"
     for path, digest in sorted(seal.items()):
         if path in minute_los.FILES and (
-            schema != SECOND_FS05_SCHEMA or not minute_los.FILES.keys() <= seal.keys()
+            schema not in WITH_FS05_PRODUCTS or not minute_los.FILES.keys() <= seal.keys()
         ):
             continue
         *parent, name = path.split("/")
@@ -292,7 +302,7 @@ def project(report, raw, receipt, receipt_raw, seal, *, detail):
                     same_frame_xyz=len(c["direct"]["same_frame_complete_xyz_slots"]),
                     **(
                         {"upper_sign_estimates": upper_sign_estimates(c)}
-                        if report["schema"] == SECOND_FS05_SCHEMA
+                        if report["schema"] in WITH_FS05_PRODUCTS
                         else {}
                     ),
                 )
@@ -319,12 +329,30 @@ def project(report, raw, receipt, receipt_raw, seal, *, detail):
         required = (
             DIAGNOSTIC_FILES.keys() | {"full/fullsamp-bits.png"} if extended_timing else set()
         )
-        if report["schema"] == SECOND_FS05_SCHEMA:
+        if report["schema"] in WITH_FS05_PRODUCTS:
             required.update(FS05_FILES)
+        primary = candidate
+        if report["schema"] == SECOND_FS06_SCHEMA:
+            primary = "FULLSAMP06"
+            required.update(FS06_FILES)
+            trajectory = report["trajectory_analysis"]
+            if (
+                trajectory["algorithm_name"] != primary
+                or not isinstance(trajectory["profile"], str)
+                or not trajectory["profile"]
+                or trajectory["artifact"] != "full/fullsamp06.json"
+                or trajectory["evidence"] != "full/fullsamp06-fallback.json"
+                or trajectory["figure"] != "full/fullsamp06-fallback.png"
+                or report["views"]["full"]["trajectory_analysis"] != trajectory
+                or report["views"]["full"]["legacy_clock_metrics_algorithm"] != candidate
+            ):
+                raise ValueError("Invalid FULLSAMP06 trajectory provenance")
+            profile["trajectory_analysis"] = trajectory
         if not (
             comparison["schema"] == "leo.rooftop-fullsamp-comparison/v1"
             and comparison["view"] == "full"
-            and comparison["candidate"] == profile["algorithm_name"] == candidate
+            and comparison["candidate"] == candidate
+            and profile["algorithm_name"] == primary
             and comparison["baseline"] == baseline
             and required <= seal.keys()
             and all(
@@ -354,7 +382,9 @@ def project(report, raw, receipt, receipt_raw, seal, *, detail):
         confirmed_ids=full["confirmed_ids"],
         channel=source["channel"],
         fullsamp=dict(
-            algorithm_name=profile["algorithm_name"],
+            algorithm_name="FULLSAMP05"
+            if report["schema"] == SECOND_FS06_SCHEMA
+            else profile["algorithm_name"],
             **{k: full[k] for k in ("clocks", "confirmed_ids", "bits_png", "status")},
         ),
         quality={k: full[k] for k in ("rf_dbfs", "preamble_sinr_db", "seed_pairs")},
