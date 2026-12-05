@@ -60,7 +60,7 @@ def check_receipt(path, saved, *, allow_development=False):
         raise ValueError("profile receipt differs from independent verification")
 
 
-def read(path, *, allow_development=False):
+def read(path, *, allow_development=False, include_fleet_context=True):
     raw = (path / "verified.json").read_bytes()
     receipt = json.loads(raw)
     one_second = receipt.get("schema") == SECOND_SCHEMA
@@ -117,7 +117,7 @@ def read(path, *, allow_development=False):
     # Existing report seals identify the historical 56 MHz sources without this key.
     if one_second and receipt["rf_bandwidth_hz"] != SECOND_XYZ_RF_BANDWIDTH_HZ:
         source["rf_bandwidth_hz"] = receipt["rf_bandwidth_hz"]
-    if one_second and receipt["serial"] == profile.trial.roof.SERIAL:
+    if one_second and receipt["serial"] == profile.trial.roof.SERIAL and include_fleet_context:
         context = fleet.read(path, source["manifest_sha256"])
         source["causal_fleet_context"] = context
         source["causal_fleet_context_sha256"] = context["sha256"]
