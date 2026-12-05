@@ -136,7 +136,8 @@ def test_analyze_pairs_sparse_slot_ids_with_the_same_observations(monkeypatch):
     )
     data = dict(eligible=eligible, times=times, xy_evidence=cubes)
 
-    def checked(ts, observed, assignments, axis, _legacy):
+    def checked(ts, observed, assignments, axis, _legacy, *, midpoint_s):
+        assert midpoint_s == 0.1
         np.testing.assert_array_equal(ts, t[good])
         np.testing.assert_array_equal(observed, cubes[good, "XY".index(axis)])
         np.testing.assert_array_equal(assignments, folded)

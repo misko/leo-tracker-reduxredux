@@ -19,11 +19,11 @@ def _axes(time, soft):
     return [joint.Axis(time, average[:, axis]) for axis in range(3)]
 
 
-def _xy_seeds(time, readout, incumbent, axis, index, acceleration):
+def _axis_seeds(time, readout, incumbent, axis, index, acceleration, prior_path):
     # Three magnitude anchors from the legacy global position search plus
     # the midpoint and velocity found by the incumbent on the same training set.
     protected = incumbent[[index, index + 3]]
-    search = velocity_prior.Search(time, readout[:, None], "XY"[index], velocity_prior.PRIOR_PATH)
+    search = velocity_prior.Search(time, readout[:, None], "XYZ"[index], prior_path)
     rows = np.arange(len(time), dtype=np.int32)
     learned = search.fit(np.zeros(len(time), dtype=bool), 0, np.ptp(time), protected.copy())
     local = velocity_prior.local_basin(search, rows, 0, protected, learned)
@@ -39,6 +39,10 @@ def _xy_seeds(time, readout, incumbent, axis, index, acceleration):
                 p, v = modes[np.argmax(score)]
             seeds.append([p, v])
     return np.unique(seeds, axis=0) if seeds else np.empty((0, 2))
+
+
+def _xy_seeds(time, readout, incumbent, axis, index, acceleration):
+    return _axis_seeds(time, readout, incumbent, axis, index, acceleration, velocity_prior.PRIOR_PATH)
 
 
 def _incumbent(axes):

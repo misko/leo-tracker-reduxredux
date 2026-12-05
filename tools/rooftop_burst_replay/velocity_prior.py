@@ -144,7 +144,7 @@ def bit_weights(e, span, resolution_m):
 def prior_document(path):
     """Read the archived observer-independent pre-capture satellite-hour marginals."""
     doc = json.loads(Path(path).read_text())
-    for axis in ("X", "Y"):
+    for axis in ("X", "Y", *(("Z",) if "Z" in doc["counts"] else ())):
         counts = doc["counts"][axis]
         if (
             len(counts) != 64
