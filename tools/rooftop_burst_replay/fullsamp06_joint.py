@@ -210,14 +210,21 @@ def orbit_prior(states):
     return np.where(admissible, -PRIOR_WEIGHT * cost, -np.inf)
 
 
+HEIGHT_RATES = (0.0, -150.0, -75.0, -25.0, 25.0, 75.0, 150.0)
+
+
+def shell_heights():
+    heights = np.r_[H0, H0 + np.arange(-64, 91, dtype=float) * 4096.0]
+    heights = np.unique(heights[(heights > 225000) & (heights < 850000)])
+    return np.r_[H0, heights[heights != H0]]
+
+
 def seed_bank(xm, ym):
     """Generate both hemispheres on WGS84 height levels and near-tangent velocity levels."""
     xp, yp = np.meshgrid(np.arange(len(xm)), np.arange(len(ym)), indexing="ij")
     xy = np.column_stack((xm[xp.ravel(), 0], ym[yp.ravel(), 0]))
     vv = np.column_stack((xm[xp.ravel(), 1], ym[yp.ravel(), 1]))
-    heights = np.r_[H0, H0 + np.arange(-64, 91, dtype=float) * 4096.0]
-    heights = np.unique(heights[(heights > 225000) & (heights < 850000)])
-    heights = np.r_[H0, heights[heights != H0]]
+    heights = shell_heights()
     rho = np.hypot(xy[:, 0], xy[:, 1])[:, None]
     h = heights[None, :]
     normal = np.full((len(xy), len(heights)), A)
@@ -236,7 +243,7 @@ def seed_bank(xm, ym):
         tangent = -co[i, j] * horizontal / upz
         # Vertical motion on a fixed geodetic height shell, with a grid
         # allowing departure from exact tangency in either direction.
-        for height_rate in (0.0, -150.0, -75.0, -25.0, 25.0, 75.0, 150.0):
+        for height_rate in HEIGHT_RATES:
             vz = tangent + height_rate / upz
             pieces.append(np.column_stack((xy[i], z, vv[i], vz)))
     if not pieces:
@@ -245,32 +252,33 @@ def seed_bank(xm, ym):
     return states[np.isfinite(orbit_prior(states))]
 
 
-def joint_score(states, axes, z_weight, step, cap):
+def joint_score(states, axes, z_weight, step, cap, *, shell_axis=2):
     score = orbit_prior(states)
     valid = np.flatnonzero(np.isfinite(score))
     if not len(valid):
         return score
     p, v = states[valid, :3], states[valid, 3:]
     acc = acceleration(p, v)
-    for j, w in enumerate((1.0, 1.0, z_weight)):
+    for j in range(3):
+        w = z_weight if j == shell_axis else 1.0
         if not w:
             continue
         # Each arm shares the same accuracy for scoring the better-localized
         # X/Y modes. At coarse Z stages, curvature changes between height
         # seeds affect X/Y by millimetres. Round acceleration to 0.1 m/s²
         # there so common X/Y proposals need only be scored once.
-        if step >= 16 and j < 2:
+        if step >= 16 and j != shell_axis:
             inp = np.column_stack([p[:, j], v[:, j], np.round(acc[:, j], 1)])
             unique, inv = np.unique(inp, return_inverse=True, axis=0)
             term = axes[j].score(*unique.T, 4.0, 32)[inv]
         else:
-            res = min(step, 4.0) if j < 2 else step
+            res = step if j == shell_axis else min(step, 4.0)
             term = axes[j].score(p[:, j], v[:, j], acc[:, j], res, cap)
         score[valid] += w * term
     return score
 
 
-def search_arm(bank, axes, z_weight):
+def search_arm(bank, axes, z_weight, *, order=(0, 1, 2)):
     if not len(bank):
         return None
     stages = [
@@ -283,32 +291,35 @@ def search_arm(bank, axes, z_weight):
         (0.03125, 0.03125, 7, 6, 128),
     ]
     states = bank
+    missing = order[2]
     for step, dv, nz, nv, cap in stages:
         if nz:
             dz, small_v = np.meshgrid(
                 np.arange(-nz, nz + 1) * step, np.arange(-nv, nv + 1) * dv, indexing="ij"
             )
             offsets = np.zeros((dz.size, 6))
-            offsets[:, 2] = dz.ravel()
-            offsets[:, 5] = small_v.ravel()
+            offsets[:, missing] = dz.ravel()
+            offsets[:, missing + 3] = small_v.ravel()
             states = (states[:, None, :] + offsets).reshape(-1, 6)
-        score = joint_score(states, axes, z_weight, step, cap)
-        states = ranked_modes(states, score, [1.0, 1.0, step * 1.5, 5.0, 5.0, dv * 1.5], 5)
+        score = joint_score(states, axes, z_weight, step, cap, shell_axis=missing)
+        scales = [1.0] * 3 + [5.0] * 3
+        scales[missing], scales[missing + 3] = step * 1.5, dv * 1.5
+        states = ranked_modes(states, score, scales, 5)
         if not len(states):
             return None
     # Joint coordinate descent re-evaluates the complete three-axis RF and
     # orbital likelihood when a component changes, including curvature.
     wiggle = np.arange(-2, 3)
     for dx, dv in ((0.25, 0.5), (0.03125, 0.0625)):
-        for j in range(3):
+        for j in order:
             xx, vv = np.meshgrid(wiggle * dx, wiggle * dv)
             off = np.zeros((xx.size, 6))
             off[:, j] = xx.ravel()
             off[:, j + 3] = vv.ravel()
             pts = (states[:, None, :] + off).reshape(-1, 6)
-            sc = joint_score(pts, axes, z_weight, 0.0625, 10000)
+            sc = joint_score(pts, axes, z_weight, 0.0625, 10000, shell_axis=missing)
             states = ranked_modes(pts, sc, [0.1, 0.1, 0.1, 0.2, 0.2, 0.2], 5)
-    scores = joint_score(states, axes, z_weight, 0.0625, 10000)
+    scores = joint_score(states, axes, z_weight, 0.0625, 10000, shell_axis=missing)
     j = int(np.argmax(scores))
     return states[j], scores[j]
 
