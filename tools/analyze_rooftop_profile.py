@@ -24,6 +24,7 @@ from tools.rooftop_burst_replay import (  # noqa: E402
     ground_track_report,
     joint_id,
     layout_id,
+    los_publication,
     minute_fields,
     minute_quality,
     motion_candidate,
@@ -626,6 +627,17 @@ def run(burst, output, *, allow_development=False, station_root=None):
                 candidate_name=fullsamp05.ALGORITHM,
             )
             profile_diagnostics.publish(stage, burst, receipt, station_root=station_root)
+            lookup = los_publication.publish(
+                stage / "full", burst, views["full"]["source"], root=station_root
+            )
+            if (
+                lookup["pending"]
+                and station_root is not None
+                and output.parent == station_root.resolve() / "reports"
+            ):
+                # The heavy workers finish out of acquisition order. Mark before rename so a
+                # publisher restart cannot lose the request to complete the paired metrics.
+                los_publication.mark_pending(station_root, burst.name, lookup["pending"])
         else:
             result["algorithm_comparison"] = fullsamp_comparison.publish(
                 stage, burst.name, references, primary, window_ms=400

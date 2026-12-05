@@ -2,6 +2,19 @@ import {cleanup, fireEvent, render, screen, within} from "@testing-library/react
 import {afterEach, expect, it, vi} from "vitest";
 import {MinuteBursts} from "./MinuteBursts";
 
+it("exports exactly the visible capture page and exposes the selected scan's LOS plots", async () => {
+  const second = {...row, id:id.replace(/-02$/, "-03")};
+  vi.stubGlobal("fetch",vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes("?")
+    ? {items:[second,row]} : {...second,recording,los_metrics:{status:"no_clock",clocks:[]},
+      report:{artifacts:[],clocks:[]}}})));
+  render(<MinuteBursts/>);
+  expect(await screen.findByRole("link",{name:"LOS metrics for this page (CSV)"})).toHaveAttribute(
+    "href",base+"/los-trends.csv?burst="+second.id+"&burst="+id);
+  const panel=within(await screen.findByRole("region",{name:"Line-of-sight motion"}));
+  fireEvent.click(panel.getByRole("button",{name:"Acceleration"}));
+  expect(panel.getByRole("img")).toHaveAttribute("src",base+"/"+second.id+"/artifacts/full--los-acceleration.png");
+});
+
 it("renders a 400 ms comparison and links the sealed half-window evidence",async()=>{
   const view={algorithm_name:"FULLSAMP02",status:"no_clock",clock_count:0,accepted_frames:0,
     eligible_frames:0,coarse_peaks:0,seed_pairs:0,wrong_spacing_pairs:0,best_coarse:.45,

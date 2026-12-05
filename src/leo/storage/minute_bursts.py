@@ -1,5 +1,6 @@
 """Read the minute recorder's published state, verified IQ and atomic analysis bundles."""
 
+import functools
 import hashlib
 import json
 import re
@@ -13,6 +14,7 @@ from leo.storage import (
     minute_decision_audit,
     minute_ground_tracks,
     minute_layout_ids,
+    minute_los,
     minute_offsets,
     minute_profiles,
 )
@@ -407,6 +409,7 @@ class MinuteBurstStore:
             )
             if detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
                 self._add_ground_tracks(burst, result, seal)
+                self._add_los(burst, result, seal, state["capture_manifest_sha256"])
             if offset_detail and report["schema"] == minute_profiles.SECOND_FS05_SCHEMA:
                 clocks = report["views"]["full"]["clocks"]
 
@@ -804,10 +807,35 @@ class MinuteBurstStore:
                 result["report"]["artifacts"] = [a for a in links if a not in native]
             result["ground_tracks"] = {"status": "unavailable", "clocks": []}
 
+    def _los_assets(self, burst, seal):
+        bundle = self._json("reports", minute_los.contract.DIRECTORY, burst, "bundle.json")
+        return minute_los.assets(burst, seal, bundle)
+
+    def _add_los(self, burst, result, seal, manifest):
+        links = result["report"]["artifacts"]
+        links[:] = [a for a in links if a["path"] not in minute_los.FILES]
+        try:
+            assets = self._los_assets(burst, seal)
+            if not assets:
+                return
+            result["los_metrics"] = minute_los.projection(
+                lambda a: self._profile_artifact(burst, a),
+                burst,
+                assets,
+                result["profile"]["views"]["full"]["clocks"],
+                manifest,
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            result["los_metrics"] = {"status": "unavailable", "clocks": []}
+            return
+        links.extend(assets.values())
+
     def _profile_artifact(self, burst, asset):
         location = ["reports"]
         if asset.get("supplement") == minute_ground_tracks.DIRECTORY:
             location.append(minute_ground_tracks.DIRECTORY)
+        elif asset.get("supplement") == minute_los.contract.DIRECTORY:
+            location.append(minute_los.contract.DIRECTORY)
         return self._file(*location, burst, *asset["path"].split("/"))
 
     def detail(self, burst: str):
@@ -839,6 +867,33 @@ class MinuteBurstStore:
         ).hexdigest() != item["sha256"]:
             raise ValueError("published artifact does not match receipt")
         return data
+
+    def los_trend_csv(self, bursts: list[str]) -> bytes:
+        def files():
+            for burst in dict.fromkeys(bursts):
+                if not re.fullmatch(BURST_ID, burst):
+                    raise FileNotFoundError(burst)
+                seal = self._json("reports", burst, "sha256.json")
+                if not seal:
+                    continue
+                assets = self._los_assets(burst, seal)
+                if not assets:
+                    continue
+                item = self._entry(burst, detail=False)
+                if (item.get("profile") or {}).get("algorithm_name") != "FULLSAMP05":
+                    raise ValueError("LOS trend record lacks a verified FULLSAMP05 profile")
+                yield (
+                    burst,
+                    self._json("states", burst + ".json")["capture_manifest_sha256"],
+                    item["profile"]["views"]["full"]["clocks"],
+                    minute_los.verified(
+                        functools.partial(self._profile_artifact, burst),
+                        assets,
+                        minute_los.CSV_PATH,
+                    ),
+                )
+
+        return minute_los.export(files())
 
     def recording_file(self, burst: str, name: str):
         if not re.fullmatch(BURST_ID, burst):

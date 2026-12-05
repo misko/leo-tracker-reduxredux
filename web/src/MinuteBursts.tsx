@@ -10,6 +10,7 @@ import {MinuteBitSupport, type ZBitMasks} from "./MinuteBitSupport";
 import {MinuteByteOffsets, type ByteOffsets} from "./MinuteByteOffsets";
 import {MinuteDecisionAudit, type DecisionAudit} from "./MinuteDecisionAudit";
 import {MinuteGroundTracks, type GroundTracks} from "./MinuteGroundTracks";
+import {MinuteLosMotion, type LosMetrics} from "./MinuteLosMotion";
 import "./minute-bursts.css";
 
 const base = "/api/v1/minute-bursts";
@@ -59,6 +60,7 @@ type Artifact = {name: string; label: string; kind: string};
 type Clock = MotionClock & VelocityClock & {accepted_frames: number; eligible_frames: number;
   stable_bits: {bit: number; value: number}[]};
 type Detail = Row & {
+  los_metrics?: LosMetrics;
   ground_tracks?: GroundTracks;
   z_bit_masks?: ZBitMasks;
   xyz_byte_offsets?: ByteOffsets;
@@ -224,6 +226,9 @@ export function MinuteBursts() {
           <p className="minute-table-key">— No value available</p></>
         : <p>No scheduled capture attempts on this page.</p>}
         <nav aria-label="Capture history pages">
+          {page.items.length > 0 && <a download href={base + "/los-trends.csv?" +
+            new URLSearchParams(page.items.map(row => ["burst", row.id])).toString()}>
+            LOS metrics for this page (CSV)</a>}
           {cursor && <button onClick={() => { setCursors(c => c.slice(0,-1)); select(""); }}>Newer</button>}
           {page.next_before && <button onClick={() => { setCursors(c => [...c, page.next_before!]); select(""); }}>Older</button>}
           {(chosen || cursor) && <button onClick={() => { setCursors([]); select(""); }}>Follow latest</button>}
@@ -252,6 +257,7 @@ export function MinuteBursts() {
           {dropped != null && ` · ${dropped} dropped for receiver overflow`}</p>}
         {(!detail.quality?.diagnosis || !report) && <p><strong>{states[detail.status] ?? detail.status}</strong>{detail.message ? ` · ${detail.message}` : ""}</p>}
         {report && <>
+          {detail.los_metrics && <MinuteLosMotion metrics={detail.los_metrics} artifactBase={prefix+"/artifacts"}/>}
           <MinuteBitSupport burst={detail.id} primary={report.fullsamp} profile={detail.profile} zMasks={detail.z_bit_masks}/>
           {detail.ground_tracks && <MinuteGroundTracks tracks={detail.ground_tracks} artifactBase={`${prefix}/artifacts`}/>}
           {detail.xyz_decision_audit && <MinuteDecisionAudit audit={detail.xyz_decision_audit}

@@ -331,10 +331,29 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(tmp_pa
             "models-and-orbit.png",
             "signal-visibility.png",
             "curvature-vs-fleet.png",
-            "velocity-diagnostics.json",
         ):
             (output / name).write_bytes(b"diagnostic")
-        return dict(status="no_clock", accepted_frames=0, clocks=[])
+        los_source = dict(
+            view,
+            sample_rate_hz=60_000_000,
+            channel=2,
+            center_hz=1_342_343_748,
+            tuning="xyz",
+            serial="test",
+            duration_s=1.0,
+        )
+        (output / "velocity-diagnostics.json").write_text(
+            json.dumps(
+                dict(
+                    schema="leo.rooftop-second-velocity-diagnostics/v1",
+                    recording=burst.name,
+                    channel=2,
+                    source_capture_sha256=source["manifest_sha256"],
+                    clocks=[],
+                )
+            )
+        )
+        return dict(status="no_clock", accepted_frames=0, clocks=[], source=los_source)
 
     def fake_diagnostics(output, burst, received, *, station_root):
         assert received is receipt and burst == recording and station_root == tmp_path
@@ -352,6 +371,7 @@ def test_one_second_summary_seals_the_full_view_and_labels_the_comparison(tmp_pa
         "full/signal-visibility.png",
         "full/curvature-vs-fleet.png",
         "full/velocity-diagnostics.json",
+        *profile.los_publication.contract.ASSETS,
     } <= set(json.loads((dest / "sha256.json").read_bytes()))
     assert report["schema"] == profile.SECOND_SCHEMA and set(report["views"]) == {"full"}
     assert "comparison" not in report

@@ -1,4 +1,6 @@
+import csv
 import hashlib
+import io
 import json
 import random
 from pathlib import Path
@@ -8,6 +10,8 @@ from fastapi.testclient import TestClient
 
 from leo.api.app import create_app
 from leo.api.production import ProductionSettings, create_production_app
+from leo.contracts import rooftop_los_metrics as los
+from leo.contracts.digests import canonical_digest
 from leo.contracts.rooftop_ground_tracks import parent_seal_hash
 from leo.presentation.fixtures import build_fixture_repository
 from leo.storage.minute_bursts import MinuteBurstStore
@@ -1190,6 +1194,78 @@ def test_second_xyz_projected_with_one_science_view_and_excluded_witness(tmp_pat
         save(tmp_path, f"{rpt}/sha256.json", seal)
         assert detail["xyz_byte_offsets"]["accepted_clock_frames"] == 0
         assert detail["xyz_byte_offsets"]["nominal_axis_start_bytes"] == {"X": 31, "Y": 39, "Z": 47}
+        # Old profiles have no LOS metrics. New native and repaired bundles use the same URLs.
+        download = "/api/v1/minute-bursts/los-trends.csv"
+        q = [("burst", ID), ("burst", ID)]
+        assert "los_metrics" not in http.get(url).json()
+        assert list(csv.reader(io.StringIO(http.get(download, params=q).text))) == [
+            list(los.CSV_FIELDS)
+        ]
+        los_doc = dict(
+            schema="leo.rooftop-los-metrics/v1",
+            algorithm_name="FULLSAMP05",
+            recording=ID,
+            source_capture_sha256="b" * 64,
+            status="no_clock",
+            clocks=[],
+        )
+
+        def add_products(directory, tag):
+            buf = io.StringIO(newline="")
+            w = csv.DictWriter(buf, los.CSV_FIELDS)
+            w.writeheader()
+            w.writerow(
+                dict(
+                    recording=ID,
+                    scan_status="no_clock",
+                    history_status=tag,
+                    algorithm_name="FULLSAMP05",
+                    source_capture_sha256=los_doc["source_capture_sha256"],
+                )
+            )
+            files = {los.MANIFEST: los_doc, los.CSV: buf.getvalue().encode()}
+            return {
+                p: save(tmp_path, f"{directory}/{p}", files.get(p, tag.encode()))
+                for p in los.ASSETS
+            }
+
+        seal.update(add_products(rpt, "native"))
+        save(tmp_path, f"{rpt}/sha256.json", seal)
+        assert http.get(url).json()["los_metrics"] == {"status": "no_clock", "clocks": []}
+        for path in los.ASSETS[2:]:
+            assert http.get(f"{url}/artifacts/{path.replace('/', '--')}").content == b"native"
+        los_supplement = f"reports/{los.DIRECTORY}/{ID}"
+        los_doc["history"] = {"status": "partial"}
+        bundle_parts = add_products(los_supplement, "repaired")
+        los_bundle = dict(
+            schema="leo.rooftop-los-supplement/v1",
+            recording=ID,
+            assets=bundle_parts,
+            summary_sha256=seal["summary.json"],
+            parent_seal_sha256=canonical_digest(seal).removeprefix("sha256:"),
+        )
+        save(tmp_path, f"{los_supplement}/bundle.json", los_bundle)
+        assert http.get(url).json()["los_metrics"]["history_status"] == "partial"
+        assert http.get(f"{url}/artifacts/full--los-carrier.png").content == b"repaired"
+        exported = http.get(download, params=q)
+        assert exported.status_code == 200 and exported.headers["content-type"].startswith(
+            "text/csv"
+        )
+        combined = list(csv.DictReader(io.StringIO(exported.text)))
+        assert len(combined) == 1 and combined[0]["history_status"] == "repaired"
+        save(tmp_path, f"{los_supplement}/{los.CSV}", b"corrupt")
+        assert http.get(download, params=q).status_code == 503
+        save(
+            tmp_path, f"{los_supplement}/bundle.json", dict(los_bundle, parent_seal_sha256="0" * 64)
+        )
+        assert http.get(url).json()["los_metrics"]["status"] == "unavailable"
+        assert http.get(f"{url}/artifacts/full--los-carrier.png").status_code == 404
+        assert http.get(download, params=q).status_code == 503
+        assert http.get(download, params=[("burst", ID)] * 101).status_code == 422
+        assert http.get(download, params={"burst": "../dir"}).status_code == 422
+        for path in los.ASSETS:
+            del seal[path]
+        save(tmp_path, f"{rpt}/sha256.json", seal)
         assert "held_marker_candidates" not in detail["xyz_byte_offsets"]
         assert "xyz_decision_audit" not in detail
         metadata = {a["name"]: a["label"] for a in detail["report"]["artifacts"]}

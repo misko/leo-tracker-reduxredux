@@ -46,7 +46,7 @@ PYTHONPATH="$repo/src:$repo" "${ROOFTOP_STAGE_PYTHON:-.venv/bin/python}" \
 printf '%s\n' reports/2026_11_29_rooftop_manual_id/manual_trial.py \
     reports/2026_11_29_v065_rooftop/rooftop_capture.py \
     tools/{record_rooftop_minute,run_satellite_id_scan,publish_rooftop_minutes,backfill_rooftop_quality,backfill_rooftop_donor}.py \
-    tools/{review_rooftop_minute_campaign,backfill_rooftop_ground_tracks}.py \
+    tools/{review_rooftop_minute_campaign,backfill_rooftop_ground_tracks,backfill_rooftop_los}.py \
     tools/{fixed_xyz_second,rooftop_direct1000,verify_rooftop_second}.py \
     deploy/systemd/leo-rooftop-minute-{capture,publish}.{service,timer} >> "$dest/runtime-files.txt"
 rsync -r --files-from="$dest/runtime-files.txt" ./ "$dest/"

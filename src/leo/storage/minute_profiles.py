@@ -10,6 +10,7 @@ from leo.contracts.starlink_frequency import (
     channel_from_id_if,
     second_xyz_tuning,
 )
+from leo.storage import minute_los
 
 SCHEMA = "leo.rooftop-profile-comparison/v2"
 SECOND_SCHEMA = "leo.rooftop-second-fullsamp/v1"
@@ -145,9 +146,14 @@ def artifacts(seal, schema):
     if schema == SECOND_FS05_SCHEMA:
         labels.update(FS05_FILES)
         labels.update(FS05_OPTIONAL_FILES)
+        labels.update(minute_los.FILES)
     if schema == SCHEMA:
         labels["window-comparison.png"] = "FULLSAMP02 · full 400 ms versus two 200 ms halves"
     for path, digest in sorted(seal.items()):
+        if path in minute_los.FILES and (
+            schema != SECOND_FS05_SCHEMA or not minute_los.FILES.keys() <= seal.keys()
+        ):
+            continue
         *parent, name = path.split("/")
         if len(parent) > 1 or (parent and parent[0] not in window_labels):
             raise ValueError("Unexpected profile artifact directory")

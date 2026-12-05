@@ -19,6 +19,7 @@ MINUTE = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-0[123])?")
 
 def unpublished_names(root):
     """Return archived observations awaiting an atomic report, including active work and retries."""
+
     def directories(folder):
         try:
             with os.scandir(root / folder) as entries:
@@ -88,7 +89,16 @@ def analyze(source, output):
     )
 
 
-def drain(root, *, limit=3, process=analyze, clock=time.time, replenish=False, poll_seconds=3):
+def drain(
+    root,
+    *,
+    limit=3,
+    process=analyze,
+    clock=time.time,
+    replenish=False,
+    poll_seconds=3,
+    reconcile=None,
+):
     """Rebuild queue membership from atomically archived captures and completed reports."""
     if limit < 1:
         raise ValueError("limit must be positive")
@@ -101,6 +111,8 @@ def drain(root, *, limit=3, process=analyze, clock=time.time, replenish=False, p
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return results
+        if reconcile:
+            reconcile(root)
 
         def run_one(job):
             source, previous = job
@@ -144,7 +156,10 @@ def drain(root, *, limit=3, process=analyze, clock=time.time, replenish=False, p
 
         with ThreadPoolExecutor(max_workers=limit if replenish else min(3, limit)) as workers:
             if not replenish:
-                return list(workers.map(run_one, ready(set(), limit)))
+                done = list(workers.map(run_one, ready(set(), limit)))
+                if reconcile:
+                    reconcile(root)
+                return done
             active = {}
             while True:
                 if len(active) < limit:
@@ -161,9 +176,13 @@ def drain(root, *, limit=3, process=analyze, clock=time.time, replenish=False, p
                 for future in finished:
                     active.pop(future)
                     print(*future.result(), flush=True)
+                if finished and reconcile:
+                    reconcile(root)
 
 
 if __name__ == "__main__":
+    from tools.backfill_rooftop_los import reconcile
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--limit", type=int, default=3)
@@ -173,5 +192,7 @@ if __name__ == "__main__":
         help="Refill available workers until the archive queue is empty",
     )
     args = parser.parse_args()
-    for identifier, status in drain(args.root, limit=args.limit, replenish=args.replenish):
+    for identifier, status in drain(
+        args.root, limit=args.limit, replenish=args.replenish, reconcile=reconcile
+    ):
         print(identifier, status, flush=True)
