@@ -53,6 +53,9 @@ type PacingCheck = {
   checked_utc_ns: number; status: "admitted" | "deferred"; reasons: string[];
   unpublished: number; pending: number; analyzing: number; retry_delayed: number; retry_ready: number;
   oldest_scheduled_age_s: number | null; max_analysis_age_s: number | null; max_unpublished: number | null;
+  start_period_s?: number | null; max_running_age_s?: number | null;
+  live_running?: number; unconfirmed_analyzing?: number;
+  oldest_waiting_age_s?: number | null; oldest_running_age_s?: number | null;
 };
 type Schedule = {active: boolean; enabled: boolean; expires_utc_ns: number | null; last_analysis_pacing_check?: PacingCheck};
 type Page = {items: Row[]; next_before: string | null; schedule: Schedule | null};
@@ -174,20 +177,32 @@ export function MinuteBursts() {
     setChosen(value); setPlot("");
   }
   return <main className="minute-bursts">
-    <header><div><h1>Minute bursts</h1><p>Rooftop · 60 MS/s · 3 bursts per cycle · at least 60 s between cycles</p></div>
+    <header><div><h1>Minute bursts</h1><p>Rooftop · 60 MS/s · 3 bursts per cycle
+      {pacing?.start_period_s != null && ` · Cycle starts at least ${pacing.start_period_s} s apart`}</p></div>
       {schedule && <p className="minute-schedule" role="status">{schedule.active
         ? (schedule.expires_utc_ns ? `Running until ${date(schedule.expires_utc_ns)} ${time(schedule.expires_utc_ns)} ${localZone}` : "Running until paused")
         : schedule.enabled ? "Schedule expired" : "Schedule paused"}</p>}</header>
     {pacing && <section className="minute-pacing" aria-label="Analysis queue at last capture check">
       <h3>{pacing.status === "deferred" ? "Triplet deferred at last check" : "Triplet admitted at last check"}
         {pacing.reasons.includes("insufficient_analysis_capacity") && " · queue limit"}
-        {pacing.reasons.includes("oldest_unpublished_overdue") && " · overdue analysis"}</h3>
+        {pacing.reasons.includes("oldest_unpublished_overdue") &&
+          (pacing.max_running_age_s != null ? " · waiting analysis overdue" : " · overdue analysis")}
+        {pacing.reasons.includes("oldest_running_overdue") && " · running analysis overdue"}</h3>
       <p><time dateTime={new Date(pacing.checked_utc_ns/1e6).toISOString()}>{date(pacing.checked_utc_ns)} {time(pacing.checked_utc_ns)} {localZone}</time>
         {" · "}{pacing.unpublished} unpublished · {pacing.pending} pending · {pacing.analyzing} analyzing
         {" · "}{pacing.retry_delayed + pacing.retry_ready} awaiting retry</p>
       <p>{pacing.max_unpublished != null && `Queue limit ${pacing.max_unpublished} including the next triplet. `}
-        {pacing.oldest_scheduled_age_s != null && `Oldest unpublished burst ${pacing.oldest_scheduled_age_s} s. `}
-        {pacing.max_analysis_age_s != null && `Age limit ${pacing.max_analysis_age_s} s.`}</p>
+        {pacing.max_running_age_s != null ? <>
+          {pacing.live_running != null && `Confirmed running ${pacing.live_running}. `}
+          {!!pacing.unconfirmed_analyzing && `Missing worker for ${pacing.unconfirmed_analyzing} marked analyzing. `}
+          {pacing.oldest_waiting_age_s != null && `Oldest waiting burst ${pacing.oldest_waiting_age_s} s. `}
+          {pacing.oldest_running_age_s != null && `Oldest running burst ${pacing.oldest_running_age_s} s. `}
+          {pacing.max_analysis_age_s != null && `Waiting limit ${pacing.max_analysis_age_s} s. `}
+          {`Running limit ${pacing.max_running_age_s} s. Both ages are measured from capture.`}
+        </> : <>
+          {pacing.oldest_scheduled_age_s != null && `Oldest unpublished burst ${pacing.oldest_scheduled_age_s} s. `}
+          {pacing.max_analysis_age_s != null && `Age limit ${pacing.max_analysis_age_s} s.`}
+        </>}</p>
     </section>}
     {listError && <p role="alert">{listError}</p>}
     <div className="minute-layout"><section className="minute-history"><h2>Capture history</h2>

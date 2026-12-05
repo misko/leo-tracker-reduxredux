@@ -505,19 +505,33 @@ def wait_for_cadence(root, clock, monotonic, boot, sleep):
     return enabled(root, clock())
 
 
-def analysis_pacing(root, now_ns, max_unpublished, max_analysis_age_s):
+def analysis_pacing(
+    root,
+    now_ns,
+    max_unpublished,
+    max_analysis_age_s,
+    max_running_age_s=None,
+    *,
+    start_period_s=None,
+):
     names = publication.unpublished_names(root)
     oldest = names[0] if names else None
-    age = None
-    if oldest:
-        scheduled = datetime.strptime(oldest[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-        age = max(0, now_ns // SECOND - int(scheduled.timestamp()))
+
+    def scheduled_age(name):
+        if name is None:
+            return None
+        scheduled = datetime.strptime(name[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        return max(0, now_ns // SECOND - int(scheduled.timestamp()))
+
+    age = scheduled_age(oldest)
     counts = dict(pending=0, analyzing=0, retry_delayed=0, retry_ready=0)
+    claimed = []
     next_retry = None
     for name in names:
         job = publication.job_state(root / "work" / f"{name}.json")
         if job.get("status") == "analyzing":
             counts["analyzing"] += 1
+            claimed.append(name)
         elif job.get("status") == "analysis_failed":
             retry = job.get("retry_after_s", 0)
             if retry > now_ns / SECOND:
@@ -530,8 +544,35 @@ def analysis_pacing(root, now_ns, max_unpublished, max_analysis_age_s):
     reasons = []
     if max_unpublished is not None and len(names) + WINDOWS_PER_TRIPLET > max_unpublished:
         reasons.append("insufficient_analysis_capacity")
-    if max_analysis_age_s is not None and age is not None and age >= max_analysis_age_s:
+    waiting_age = age
+    running_overdue = False
+    diagnostics = {}
+    if max_running_age_s is not None:
+        running = {
+            name for name in claimed if publication.analysis_running(root / "recordings" / name)
+        }
+        oldest_waiting = next((name for name in names if name not in running), None)
+        oldest_running = min(running, default=None)
+        waiting_age = scheduled_age(oldest_waiting)
+        running_age = scheduled_age(oldest_running)
+        running_overdue = running_age is not None and running_age >= max_running_age_s
+        diagnostics = dict(
+            live_running=len(running),
+            unconfirmed_analyzing=len(claimed) - len(running),
+            oldest_waiting_recording=oldest_waiting,
+            oldest_waiting_age_s=waiting_age,
+            oldest_running_recording=oldest_running,
+            oldest_running_age_s=running_age,
+            max_running_age_s=max_running_age_s,
+        )
+    if (
+        max_analysis_age_s is not None
+        and waiting_age is not None
+        and waiting_age >= max_analysis_age_s
+    ):
         reasons.append("oldest_unpublished_overdue")
+    if running_overdue:
+        reasons.append("oldest_running_overdue")
     state = dict(
         schema="leo.rooftop-analysis-pacing/v1",
         checked_utc_ns=now_ns,
@@ -545,7 +586,10 @@ def analysis_pacing(root, now_ns, max_unpublished, max_analysis_age_s):
         reserved_windows=WINDOWS_PER_TRIPLET,
         max_unpublished=max_unpublished,
         max_analysis_age_s=max_analysis_age_s,
+        **diagnostics,
     )
+    if start_period_s is not None:
+        state["start_period_s"] = start_period_s
     write_json(root / "pacing.json", state)
     return state
 
@@ -763,12 +807,23 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
             _update(path, row, "verified", "Verified science and tail witness", **fields)
         elif row.get("status") in (None, "capturing"):
             _update(path, row, status, detail)
-    # Persist the end of the group before dropping the durable handoff. OnUnitInactiveSec
-    # normally provides the wait. This floor also survives timer restarts and daemon reloads.
+    # Persist the next eligibility deadline before dropping the durable handoff.
     path = root / "cadence.json"
     previous = json.loads(path.read_bytes()) if path.exists() else {}
     if previous.get("cycle_id") != rows[0]["cycle_id"]:
         finished = clock()
+        finished_monotonic = monotonic()
+        remaining = MINUTE
+        cadence = dict(clock_source="capture_finish")
+        if "start_period_s" in cursor:
+            period = cursor["start_period_s"] * SECOND
+            if cursor["start_boot_id"] == boot:
+                elapsed = finished_monotonic - cursor["start_monotonic_ns"]
+            else:
+                # Completion after a reboot can only use the persisted UTC start.
+                elapsed = finished - cursor["scheduled_utc_ns"]
+            remaining = max(0, period - elapsed)
+            cadence = dict(clock_source="capture_start", start_period_s=cursor["start_period_s"])
         next_plan = (
             dict(
                 plan_id=cursor["plan_id"],
@@ -783,11 +838,11 @@ def finish(root, cursor, status, detail, clock, monotonic, boot):
             dict(
                 schema_version=1,
                 cycle_id=rows[0]["cycle_id"],
-                clock_source="capture_finish",
                 finished_utc_ns=finished,
-                next_eligible_utc_ns=finished + MINUTE,
+                next_eligible_utc_ns=finished + remaining,
                 host_boot_id=boot,
-                next_eligible_monotonic_ns=monotonic() + MINUTE,
+                next_eligible_monotonic_ns=finished_monotonic + remaining,
+                **cadence,
                 **next_plan,
             ),
         )
@@ -803,8 +858,10 @@ def capture_slot(
     backend=None,
     window_ms=400,
     second_tunings="current",
+    start_period_s=None,
     max_unpublished=None,
     max_analysis_age_s=None,
+    max_running_age_s=None,
     clock=time.time_ns,
     monotonic=time.monotonic_ns,
     sleep=time.sleep,
@@ -813,6 +870,8 @@ def capture_slot(
 ):
     if window_ms not in WINDOWS_MS:
         raise ValueError(f"unsupported rooftop window: {window_ms} ms")
+    if start_period_s is not None and (type(start_period_s) is not int or start_period_s < 1):
+        raise ValueError("start-period-s must be a positive whole number of seconds")
     if second_tunings not in ("current", "balanced", "balanced-three") or (
         second_tunings != "current" and window_ms != 1000
     ):
@@ -821,6 +880,10 @@ def capture_slot(
         raise ValueError("max-unpublished must leave room for a complete triplet")
     if max_analysis_age_s is not None and max_analysis_age_s < 1:
         raise ValueError("max-analysis-age-s must be positive")
+    if max_running_age_s is not None and (
+        max_analysis_age_s is None or max_running_age_s < max_analysis_age_s
+    ):
+        raise ValueError("max-running-age-s requires a waiting age limit no greater than itself")
     if backend is None:
         backend = partial(open_backend, window_ms=window_ms)
     root.mkdir(parents=True, exist_ok=True)
@@ -845,8 +908,12 @@ def capture_slot(
         if not enabled(root, clock()) or not wait_for_cadence(root, clock, monotonic, boot, sleep):
             return {"status": "paused"}
         at_ns = clock()
+        start_monotonic_ns = monotonic() if start_period_s is not None else None
         if max_unpublished is not None or max_analysis_age_s is not None:
-            pacing = analysis_pacing(root, at_ns, max_unpublished, max_analysis_age_s)
+            pacing = analysis_pacing(
+                root, at_ns, max_unpublished, max_analysis_age_s, max_running_age_s,
+                start_period_s=start_period_s,
+            )
             if pacing["status"] == "deferred":
                 return pacing
         for folder in ("states", "recordings", "attempts"):
@@ -858,6 +925,12 @@ def capture_slot(
         elif second_tunings == "balanced-three":
             selection = TRIPLET_XYZ
         plan = dict(scheduled_utc_ns=at_ns, channel_selection=selection, window_ms=window_ms)
+        if start_period_s is not None:
+            plan.update(
+                start_period_s=start_period_s,
+                start_monotonic_ns=start_monotonic_ns,
+                start_boot_id=boot,
+            )
         if "plan_id" in previous:
             plan.update(
                 plan_id=previous["plan_id"],
@@ -923,10 +996,20 @@ def main():
     )
     runner.add_argument("--station-lock", type=Path, default=RADIO_LOCK)
     runner.add_argument(
+        "--start-period-s", type=int, help="Minimum seconds between admitted triplet starts"
+    )
+    runner.add_argument(
         "--max-unpublished", type=int, help="Maximum outstanding bursts including this triplet"
     )
     runner.add_argument(
-        "--max-analysis-age-s", type=int, help="Defer when the oldest unpublished burst is this old"
+        "--max-analysis-age-s",
+        type=int,
+        help="Defer at this unpublished age (waiting work when a running age limit is set)",
+    )
+    runner.add_argument(
+        "--max-running-age-s",
+        type=int,
+        help="Allow active analysis this long from capture while keeping the waiting limit",
     )
     second = commands.add_parser(
         "fixed-xyz-1s", help="capture and decode a fixed channel 2 XYZ window"
@@ -957,8 +1040,10 @@ def main():
             args.station_lock,
             window_ms=args.window_ms,
             second_tunings=args.second_tunings,
+            start_period_s=args.start_period_s,
             max_unpublished=args.max_unpublished,
             max_analysis_age_s=args.max_analysis_age_s,
+            max_running_age_s=args.max_running_age_s,
         )
     elif args.command == "status":
         result = {**read_control(args.root), "active": enabled(args.root, time.time_ns())}

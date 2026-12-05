@@ -1452,6 +1452,14 @@ def test_keyset_history_and_expired_and_unlimited_schedule(tmp_path):
     )
     save(tmp_path, "pacing.json", pacing)
     assert http.get(path).json()["schedule"]["last_analysis_pacing_check"] == pacing
+    pacing.update(
+        start_period_s=45, max_unpublished=10, max_running_age_s=900,
+        live_running=1, unconfirmed_analyzing=0, analyzing=1, retry_delayed=0,
+        oldest_waiting_age_s=None, oldest_running_age_s=901, oldest_scheduled_age_s=901,
+        reasons=["oldest_running_overdue"],
+    )
+    save(tmp_path, "pacing.json", pacing)
+    assert http.get(path).json()["schedule"]["last_analysis_pacing_check"] == pacing
     page = http.get(path + "?limit=2&before=" + keys[2]).json()
     assert [i["id"] for i in page["items"]] == [ID, keys[0]]
     assert page["schedule"]["active"] and page["next_before"] is None

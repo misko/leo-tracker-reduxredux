@@ -15,7 +15,7 @@ Environment=PLUTO_V065_PROFILE_SCRIPTS=/opt/leo-rooftop-minute/current/v065-prof
 Environment=PYTHONPATH=/opt/leo-rooftop-minute/current/src:/opt/leo-rooftop-minute/current
 Environment=LD_LIBRARY_PATH=/opt/leo-xyz/runtime/venv/lib
 Environment=OPENBLAS_NUM_THREADS=1
-ExecStart=/opt/leo-xyz/runtime/venv/bin/python tools/record_rooftop_minute.py capture --window-ms 1000 --second-tunings balanced-three --max-unpublished 6 --max-analysis-age-s 300
+ExecStart=/opt/leo-xyz/runtime/venv/bin/python tools/record_rooftop_minute.py capture --window-ms 1000 --second-tunings balanced-three --start-period-s 45 --max-unpublished 10 --max-analysis-age-s 300 --max-running-age-s 900
 TimeoutStartSec=5min
 KillSignal=SIGINT
 TimeoutStopSec=45s

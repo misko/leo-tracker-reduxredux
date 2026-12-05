@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -38,6 +39,27 @@ def job_state(path):
     except FileNotFoundError:
         # A completed worker removes its transient state after the report goes live.
         return {}
+
+
+@contextmanager
+def analysis_lease(source, mode=fcntl.LOCK_EX):
+    """Hold a process-lifetime lock on the archive directory without changing its contents."""
+    fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, mode)
+        yield
+    finally:
+        os.close(fd)
+
+
+def analysis_running(source):
+    try:
+        with analysis_lease(source, fcntl.LOCK_SH | fcntl.LOCK_NB):
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False  # If the lease cannot be checked, use the ordinary waiting deadline.
 
 
 def save(path, data):
@@ -126,9 +148,10 @@ def drain(
             )
             save(path, state)
             try:
-                process(source, reports / source.name)
-                if not (reports / source.name / "summary.json").is_file():
-                    raise RuntimeError("analyzer exited without publishing its summary")
+                with analysis_lease(source):
+                    process(source, reports / source.name)
+                    if not (reports / source.name / "summary.json").is_file():
+                        raise RuntimeError("analyzer exited without publishing its summary")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 state.update(
                     status="analysis_failed",

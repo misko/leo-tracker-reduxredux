@@ -173,6 +173,8 @@ def scheduled(tmp_path):
         on_sleep=None,
         window_ms=200,
         second_tunings="current",
+        start_period_s=None,
+        capture_time_s=0,
         max_unpublished=None,
         max_analysis_age_s=None,
     ):
@@ -191,12 +193,15 @@ def scheduled(tmp_path):
         @contextmanager
         def backend(work, prepare):
             def single(stage, mode, channel, **tuning):
+                nonlocal elapsed, utc
                 prepare()
                 calls.append(stage.name)
                 if second_tunings in ("balanced", "balanced-three"):
                     handler(stage, len(calls), mode, channel, **tuning)
                 else:
                     handler(stage, len(calls), mode, channel)
+                elapsed += capture_time_s * runner.SECOND
+                utc += capture_time_s * runner.SECOND
 
             yield single
 
@@ -206,6 +211,7 @@ def scheduled(tmp_path):
             backend=backend,
             window_ms=window_ms,
             second_tunings=second_tunings,
+            start_period_s=start_period_s,
             max_unpublished=max_unpublished,
             max_analysis_age_s=max_analysis_age_s,
             clock=lambda: utc,
@@ -754,6 +760,67 @@ def test_reload_waits_only_remaining_time_despite_wall_clock_jump(tmp_path, sche
     assert second["status"] == "verified" and len(calls) == 6
     assert sum(sleeps) == 53
     assert json.loads((tmp_path / "cadence.json").read_bytes())["cycle_id"] == second["cycle_id"]
+
+
+def test_start_period_counts_capture_time_and_keeps_existing_deadline(tmp_path, scheduled):
+    run, _, sleeps = scheduled
+    run()
+    prior = runner.read_cadence(tmp_path)
+    first = run(start_period_s=45, capture_time_s=10)
+    start = first["windows"][0]["scheduled_utc_ns"]
+    assert start == prior["next_eligible_utc_ns"]
+    assert sum(sleeps) == 60
+    cadence = runner.read_cadence(tmp_path)
+    assert cadence["clock_source"] == "capture_start" and cadence["start_period_s"] == 45
+    assert cadence["finished_utc_ns"] == start + 30 * runner.SECOND
+    assert cadence["next_eligible_utc_ns"] == start + 45 * runner.SECOND
+    sleeps.clear()
+    second = run(start_period_s=45, advance_s=5, utc_jump_s=90)
+    assert sum(sleeps) == 10
+    assert second["windows"][0]["scheduled_utc_ns"] == start + 135 * runner.SECOND
+
+
+def test_overrun_starts_one_new_triplet_and_resets_floor(tmp_path, scheduled):
+    run, _, sleeps = scheduled
+    first = run(start_period_s=45, capture_time_s=23)
+    start = first["windows"][0]["scheduled_utc_ns"]
+    assert runner.read_cadence(tmp_path)["next_eligible_utc_ns"] == start + 69 * runner.SECOND
+    second = run(start_period_s=45)
+    assert not sleeps
+    assert second["windows"][0]["scheduled_utc_ns"] == start + 69 * runner.SECOND
+    third = run(start_period_s=45)
+    assert sum(sleeps) == 45
+    assert third["windows"][0]["scheduled_utc_ns"] == start + 114 * runner.SECOND
+
+
+@pytest.mark.parametrize(("boot", "wait"), [("same", 30), ("other", 20)])
+def test_start_period_survives_interrupted_seal_and_clock_changes(
+    tmp_path, scheduled, monkeypatch, boot, wait
+):
+    run, calls, sleeps = scheduled
+    with monkeypatch.context() as patch:
+
+        def interrupt(stage, target):
+            raise KeyboardInterrupt()
+
+        patch.setattr(runner, "publish_directory", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            run(start_period_s=45, capture_time_s=4)
+    # Recovery may run under different settings. Honor the interrupted plan.
+    assert run(boot=boot, advance_s=3, utc_jump_s=10)["status"] == "verified"
+    assert len(calls) == 3
+    cadence = runner.read_cadence(tmp_path)
+    assert cadence["next_eligible_utc_ns"] - cadence["finished_utc_ns"] == wait * runner.SECOND
+    assert run(boot="another", start_period_s=45)["status"] == "verified"
+    assert sum(sleeps) == wait and len(calls) == 6
+
+
+@pytest.mark.parametrize("invalid", [0, -1, 1.5, True])
+def test_start_period_rejects_invalid_values(scheduled, invalid):
+    run, calls, _ = scheduled
+    with pytest.raises(ValueError, match="start-period-s"):
+        run(start_period_s=invalid)
+    assert not calls
 
 
 def test_migration_of_existing_triplet_and_reboot_fall_back_to_utc(tmp_path, scheduled):

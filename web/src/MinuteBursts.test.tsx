@@ -212,11 +212,31 @@ it.each([true,false])("shows the timestamped queue check with deferred=%s", asyn
     active:true,enabled:true,expires_utc_ns:null,last_analysis_pacing_check:check}})})));
   render(<MinuteBursts/>);
   const panel=within(await screen.findByRole("region",{name:"Analysis queue at last capture check"}));
-  expect(screen.getByText(/at least 60 s between cycles/)).toBeVisible();
+  expect(screen.queryByText(/cycle starts at least/i)).not.toBeInTheDocument();
   expect(panel.getByRole("heading")).toHaveTextContent(held?"deferred at last check · overdue analysis":"admitted at last check");
   expect(panel.getByText(/unpublished · 0 pending · 0 analyzing · 1 awaiting retry/)).toBeVisible();
   expect(panel.getByText(/Queue limit 6 including the next triplet/)).toHaveTextContent("Age limit 300 s");
   expect(panel.getByRole("time")).toHaveAttribute("datetime","2026-12-03T03:28:00.000Z");
+});
+
+it("shows the scheduled start spacing and independent waiting and running deadlines", async () => {
+  const check = {
+    checked_utc_ns:Date.parse("2026-12-05T05:28:00Z")*1e6, start_period_s:45,
+    status:"deferred", reasons:["insufficient_analysis_capacity","oldest_unpublished_overdue","oldest_running_overdue"],
+    unpublished:9, pending:1, analyzing:8, retry_delayed:0, retry_ready:0,
+    live_running:7, unconfirmed_analyzing:1, max_unpublished:10,
+    oldest_waiting_age_s:314, max_analysis_age_s:300, oldest_running_age_s:905, max_running_age_s:900,
+  };
+  vi.stubGlobal("fetch",vi.fn(async ()=>({ok:true,json:async()=>({items:[],schedule:{
+    active:true,enabled:true,expires_utc_ns:null,last_analysis_pacing_check:check}})})));
+  render(<MinuteBursts/>);
+  const panel=within(await screen.findByRole("region",{name:"Analysis queue at last capture check"}));
+  expect(screen.getByText(/Cycle starts at least 45 s apart/)).toBeVisible();
+  expect(panel.getByRole("heading")).toHaveTextContent("queue limit · waiting analysis overdue · running analysis overdue");
+  const limits = panel.getByText(/Queue limit 10 including the next triplet/);
+  expect(limits).toHaveTextContent("Confirmed running 7. Missing worker for 1 marked analyzing.");
+  expect(limits).toHaveTextContent("Oldest waiting burst 314 s. Oldest running burst 905 s.");
+  expect(limits).toHaveTextContent("Waiting limit 300 s. Running limit 900 s. Both ages are measured from capture.");
 });
 
 it.each([true,false])("renders the single-frame grammar, controls and policy disagreements",async positive=>{

@@ -4,6 +4,10 @@ The station publishes **FULLSAMP05 for every newly analyzed one-second scan**. T
 
 The channel 2 recorder rotates between the reference IF of 1,342,343,750 Hz with 56 MHz RF bandwidth, the direct XYZ IF of 1,341,810,378 Hz with 56 MHz bandwidth, and the same direct IF with 49.68 MHz bandwidth. Each fixed-frequency acquisition contains 40 science refills and a separate endpoint witness. The station records 60 MS/s complex at 30 dB manual gain. Its capture timer checks the publication backlog before admitting a new triplet. The publisher analyzes the verified science refills and atomically seals reports under `/srv/bulk/leo/rooftop-minute/reports`.
 
+The station targets one triplet every 45 seconds, measured from the start of the previous triplet. Each triplet visits all three tunings. The publisher has ten workers. The recorder reserves room for all three windows before starting and defers when they would take the total above ten unpublished windows. Waiting work aged five minutes, or a window still running fifteen minutes after capture, also defers a triplet. After a deferral the timer rechecks in ten seconds. A restart honors the previous triplet’s recorded deadline.
+
+The live admission decision and queue ages are in `/srv/bulk/leo/rooftop-minute/pacing.json`. For the delivered capture rate, count verified windows in `states/` by their first arm time (`before_arm_utc_ns`). Timer activations also include queue checks.
+
 ## Reading a result
 
 Open **Minute bursts**, select a one-second scan and open its **Capture diagnostics**. For each acquired clock, the detail gives FULLSAMP04 baseline readings, additional predicted X/Y/Z signs, their combined count and the strict subset of additions. A reading counts one bit index on one frame. The retained motion-fit and direct-word fields have independent qualifications. A complete direct XYZ requires record-marker and per-axis checks.
