@@ -301,7 +301,7 @@ def test_partial_pair_and_restoration_survive_id_failure(tmp_path):
 
 
 def test_flagged_id_science_preserved_and_never_confirms_activity(tmp_path):
-    from leo.scanner.adaptive_id_evidence import analyze_id_leg
+    from leo.scanner.adaptive_id_evidence import analyze_adaptid02_capture_leg
 
     class ClippedRadio(Radio):
         def capture(self, frequency, ms):
@@ -316,12 +316,13 @@ def test_flagged_id_science_preserved_and_never_confirms_activity(tmp_path):
         cfg,
         rx.opened,
         lambda *_args, **_kwargs: {"status": "detected", "detected": True},
-        analyze_id_leg,
+        analyze_adaptid02_capture_leg,
         stop=Event(),
     )["pairs"]
     assert pair["status"] == "complete" and pair["pilot"]["detected"]
     assert "adc12_format_unqualified" in pair["pilot"]["quality_flags"]
     assert pair["activity_state"] == "invalid" and pair["training_label"] is None
+    assert pair["id_evidence"]["algorithm"] == cfg["capture_id_algorithm"] == "ADAPTID02"
     assert (tmp_path / "flagged" / pair["id"]["file"]).is_file()
 
 

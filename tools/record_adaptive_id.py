@@ -128,6 +128,7 @@ def plan(*, bank, edge, pairs, seconds, edge_ms, id_ms, gain_db, seed, selection
         "selection_mode": selection,
         "policy": policies[selection],
         "pilot_role": "shadow_only",
+        "capture_id_algorithm": "ADAPTID02",
     }
 
 
@@ -312,7 +313,7 @@ def main(argv=None):
     from pluto_plus.hardware.preflight import verify_metadata_runtime
 
     from leo.scanner.adaptive_id_detection import detect_edge
-    from leo.scanner.adaptive_id_evidence import analyze_id_leg
+    from leo.scanner.adaptive_id_evidence import analyze_adaptid02_capture_leg
 
     verify_metadata_runtime(3)
     scripts = os.environ.get("PLUTO_V065_SCRIPTS", "/opt/leo-rooftop-minute/current/v065")
@@ -337,7 +338,9 @@ def main(argv=None):
     try:
         start = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         folder = args.root / f"adaptive-id-{start}-{uuid.uuid4().hex[:8]}"
-        run = capture_pairs(folder, cfg, backend, detect_edge, analyze_id_leg, stop=stop)
+        run = capture_pairs(
+            folder, cfg, backend, detect_edge, analyze_adaptid02_capture_leg, stop=stop
+        )
         print(
             json.dumps({"path": str(folder), "status": run["status"], "pairs": len(run["pairs"])})
         )

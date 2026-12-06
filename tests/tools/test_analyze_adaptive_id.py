@@ -111,6 +111,29 @@ def test_open_manifest_cannot_seal_partial_replay(tmp_path):
         analysis.replay(tmp_path)
 
 
+def test_default_replay_labels_new_algorithm_and_retains_old_reader(tmp_path):
+    write_pair(tmp_path)
+    default = analysis.replay(tmp_path, pilot_reader=lambda *a, **k: {"detected": False})
+    legacy = analysis.replay(
+        tmp_path,
+        pilot_reader=lambda *a, **k: {"detected": False},
+        id_reader=analysis.analyze_adaptid01_leg,
+    )
+    assert default["algorithm"] == "ADAPTID02" and "adaptid02" in default["pairs"][0]["id"]
+    assert legacy["algorithm"] == "ADAPTID01" and "adaptid01" in legacy["pairs"][0]["id"]
+
+
+def test_switching_version_requires_a_separate_output_for_a_sealed_result(tmp_path, monkeypatch):
+    canonical = tmp_path / "analysis.json"
+    canonical.write_text(json.dumps({"algorithm": "ADAPTID01", "adaptid01_evidence_sha256": "abc"}))
+    monkeypatch.setattr(
+        analysis, "replay", lambda *_a, **_k: pytest.fail("sealed analysis was reopened")
+    )
+    with pytest.raises(SystemExit, match="2"):
+        analysis.main([str(tmp_path), "--algorithm", "ADAPTID02"])
+    assert list(tmp_path.iterdir()) == [canonical]
+
+
 def test_legacy_replay_requires_a_fresh_output_before_writing_sidecars(tmp_path, monkeypatch):
     old = tmp_path / "analysis.json"
     original = b'{"schema":"leo.adaptive-id-replay/v1"}'

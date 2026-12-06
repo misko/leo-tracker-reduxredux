@@ -27,6 +27,7 @@ def read_scan(folder):
     if run["status"] not in {"complete", "failed", "stopped", "time_limit"}:
         return None
     digest = hashlib.sha256(manifest).hexdigest()
+    algorithm = run.get("capture_id_algorithm")
     replay_file = folder / "analysis.json"
     replayed = None
     if replay_file.exists():
@@ -38,6 +39,7 @@ def read_scan(folder):
         ):
             raise ValueError(f"stale replay for {folder.name}")
         replayed = replay["pairs"]
+        algorithm = replay.get("algorithm")
         if len(replayed) != len(run["pairs"]):
             raise ValueError(f"replay pair count differs for {folder.name}")
     rows = []
@@ -97,6 +99,7 @@ def read_scan(folder):
                     "hits": pilot.get("hits", []),
                 },
                 "audit": {
+                    **({"id_algorithm": algorithm} if algorithm else {}),
                     "selection": pair.get("selection"),
                     "seed": run.get("seed"),
                     "quality_flags_edge": edge_flags,

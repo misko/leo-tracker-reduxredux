@@ -6,8 +6,17 @@ import re
 from pathlib import Path
 
 RUN_ID = r"adaptive-id-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}"
-PLOTS = frozenset(("timeline.png", "yield.png", "adaptid01-bits.png", "adaptid01-phase.png"))
-DOWNLOADS = frozenset(("adaptid01-evidence.json.gz",))
+PLOTS = frozenset(
+    (
+        "timeline.png",
+        "yield.png",
+        "adaptid01-bits.png",
+        "adaptid01-phase.png",
+        "adaptid02-bits.png",
+        "adaptid02-phase.png",
+    )
+)
+DOWNLOADS = frozenset(("adaptid01-evidence.json.gz", "adaptid02-evidence.json.gz"))
 SUMMARY_KEYS = (
     "run_id",
     "started_at",

@@ -86,6 +86,7 @@ def test_prefers_replay_tied_to_same_manifest_and_pair(tmp_path):
     )
     replay = dict(
         schema="leo.adaptive-id-replay/v1",
+        algorithm="ADAPTID02",
         run_id=folder.name,
         source_manifest_sha256=source,
         pairs=[row],
@@ -93,6 +94,7 @@ def test_prefers_replay_tied_to_same_manifest_and_pair(tmp_path):
     (folder / "analysis.json").write_text(json.dumps(replay))
     (result,) = dataset(tmp_path)["rows"]
     assert result["next_id_decoded"] == 0 and result["audit"]["evidence_source"] == "replay"
+    assert result["audit"]["id_algorithm"] == "ADAPTID02"
     row["channel"] = 3
     (folder / "analysis.json").write_text(json.dumps(replay))
     with pytest.raises(ValueError, match="identity changed"):

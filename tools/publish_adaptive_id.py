@@ -303,12 +303,13 @@ def publish(directory):
         if report["schema"] != SCHEMA or report["source_manifest_sha256"] != source:
             raise ValueError("published report differs from capture")
         names = list(ARTIFACTS)
-        if report.get("algorithm") == adaptid01_report.ALGORITHM:
-            if report.get("artifacts") != [*ARTIFACTS, *adaptid01_report.PLOTS] or report.get(
-                "downloads"
-            ) != [adaptid01_report.EVIDENCE]:
-                raise ValueError("published ADAPTID01 artifact manifest differs")
-            names.extend((*adaptid01_report.PLOTS, adaptid01_report.EVIDENCE))
+        if "algorithm" in report:
+            download, plots = adaptid01_report.artifact_names(report["algorithm"])
+            if report.get("artifacts") != [*ARTIFACTS, *plots] or report.get("downloads") != [
+                download
+            ]:
+                raise ValueError(f"published {report['algorithm']} artifact manifest differs")
+            names.extend((*plots, download))
         for name in names:
             if digest((directory / name).read_bytes()) != report["artifact_sha256"][name]:
                 raise ValueError(f"published image changed or download corrupted: {name}")
@@ -338,11 +339,14 @@ def publish(directory):
     plots = {ARTIFACTS[0]: lambda: timeline(report), ARTIFACTS[1]: lambda: yields(report)}
     if evidence is not None:
         adaptid01_report.add_summaries(report, evidence)
-        report["artifact_sha256"][adaptid01_report.EVIDENCE] = analysis["adaptid01_evidence_sha256"]
+        download, phase_plots = adaptid01_report.artifact_names(report["algorithm"])
+        report["artifact_sha256"][download] = analysis[
+            f"{report['algorithm'].lower()}_evidence_sha256"
+        ]
         plots.update(
             {
-                adaptid01_report.PLOTS[0]: lambda: adaptid01_report.bit_agreement(report, evidence),
-                adaptid01_report.PLOTS[1]: lambda: adaptid01_report.frame_phase(report, evidence),
+                phase_plots[0]: lambda: adaptid01_report.bit_agreement(report, evidence),
+                phase_plots[1]: lambda: adaptid01_report.frame_phase(report, evidence),
             }
         )
     for name, render in plots.items():

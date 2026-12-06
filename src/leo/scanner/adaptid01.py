@@ -133,17 +133,32 @@ def passing_word(checks):
     return None
 
 
+def placements(spectra):
+    primary, wrong, displaced, null = spectra
+    return (
+        ("correct", primary, 0),
+        *((f"shift_{s:+d}", primary, s) for s in (-2, -1, 1, 2)),
+        ("wrong_slot", wrong, 0),
+        ("wrong_time", displaced, 0),
+        ("phase_null", null, 0),
+    )
+
+
+def random_frame_folds(n, seed):
+    order = np.random.default_rng(seed).permutation(n)
+    fold = np.empty(n, int)
+    fold[order] = np.arange(n) % FOLDS
+    return order, fold
+
+
 def supporting_evidence(pool, spectra, times, offsets, measured, quality, seed, production_fits):
     """Compare the two phase references on matched, randomly interleaved held frames."""
     n = len(times)
-    primary, wrong, displaced, null = spectra
     if n < 16 or np.count_nonzero(measured) < 8:
         return receipt("unavailable", "requires sixteen slots and eight measured starts")
     if not all(np.isfinite(v).all() for v in (*spectra, times, offsets, quality)):
         raise ValueError("nonfinite decoder measurements")
-    order = np.random.default_rng(seed).permutation(n)
-    fold = np.empty(n, int)
-    fold[order] = np.arange(n) % FOLDS
+    order, fold = random_frame_folds(n, seed)
     weights = np.maximum(quality - 0.30, 0) ** 2
     controls = {}
     passing_controls = []
@@ -157,14 +172,7 @@ def supporting_evidence(pool, spectra, times, offsets, measured, quality, seed, 
         reserved_marker_indices=pool.HELD.tolist(),
         local_cfo_search_hz={"half_width": 75000, "step": 25000},
     )
-    placements = [
-        ("correct", primary, 0),
-        *((f"shift_{s:+d}", primary, s) for s in (-2, -1, 1, 2)),
-        ("wrong_slot", wrong, 0),
-        ("wrong_time", displaced, 0),
-        ("phase_null", null, 0),
-    ]
-    for name, spectrum, shift in placements:
+    for name, spectrum, shift in placements(spectra):
         obs = observed(pool, spectrum, shift)
         ids = obs[:, 11:26]
         markers = obs[:, pool.HELD] * pool.MARKER_SIGNS[pool.HELD]
@@ -184,57 +192,80 @@ def supporting_evidence(pool, spectra, times, offsets, measured, quality, seed, 
             continue
 
         trial = obs[:, np.r_[pool.TRAIN, 11:26]]
-        targets = np.zeros((n, len(BITS)), bool)
-        labelled = np.zeros(n, bool)
-        evidence["folds"] = []
-        for k, mean in enumerate(means):
-            test = fold == k
-            word = training_word(trial[~test], pool.signs_book())
-            if word is not None:
-                targets[test] = (word >> BITS) & 1
-                labelled[test] = True
-            evidence["folds"].append(
-                dict(
-                    fold=k,
-                    slots=int(test.sum()),
-                    training_slots=int((~test).sum()),
-                    train_word_low15=word,
-                    phase_deg=degrees(mean),
-                    resultant=float(abs(mean)),
-                )
+        words = [training_word(trial[fold != k], pool.signs_book()) for k in range(FOLDS)]
+        evidence.update(
+            phase_ledger(
+                ids,
+                markers,
+                anchors,
+                references,
+                fold,
+                means,
+                words,
+                times,
+                offsets,
+                measured,
+                quality,
             )
-        evidence["frames"] = [
-            dict(
-                slot=i,
-                sample_offset=float(times[i]),
-                measured=bool(measured[i]),
-                fold=int(fold[i]),
-                track_cfo_hz=float(offsets[i]),
-                preamble_quality=float(quality[i]),
-                marker_sum_magnitude=round(float(abs(anchors[i])), 7),
-                marker_phase_deg=degrees(anchors[i]),
-                bit_magnitudes=np.round(abs(ids[i]), 7).tolist(),
-            )
-            for i in range(n)
-        ]
-        evidence["metrics"] = {}
-        evidence["bits"] = [{"bit": int(b)} for b in BITS]
-        for method, ref in references.items():
-            metrics, bit_results, aligned, aligned_markers = phase_metrics(
-                ref, ids, markers, measured, fold, targets, labelled
-            )
-            evidence["metrics"][method] = metrics
-            for bit, result in zip(evidence["bits"], bit_results, strict=True):
-                bit[method] = result
-            for frame, bit_values, marker_values in zip(
-                evidence["frames"], aligned, aligned_markers, strict=True
-            ):
-                frame[method + "_deg"] = [degrees(v) for v in bit_values]
-                frame[method + "_reserved_deg"] = [degrees(v) for v in marker_values]
+        )
         evidence["coherent_checks"] = checks
     evidence["controls"] = controls
     evidence["coherent_qualified_controls"] = passing_controls
     evidence["coherent_candidate_low15"] = (
         None if passing_controls else passing_word(evidence["coherent_checks"])
     )
+    return evidence
+
+
+def phase_ledger(
+    ids, markers, anchors, references, fold, means, words, times, offsets, measured, quality
+):
+    """Record the same two phase readouts against genuinely out-of-fold training words."""
+    n = len(fold)
+    targets = np.zeros((n, len(BITS)), bool)
+    labelled = np.zeros(n, bool)
+    evidence = {"folds": []}
+    for k, (word, mean) in enumerate(zip(words, means, strict=True)):
+        test = fold == k
+        if word is not None:
+            targets[test] = (word >> BITS) & 1
+            labelled[test] = True
+        evidence["folds"].append(
+            dict(
+                fold=k,
+                slots=int(test.sum()),
+                training_slots=int((~test).sum()),
+                train_word_low15=word,
+                phase_deg=degrees(mean),
+                resultant=float(abs(mean)),
+            )
+        )
+    evidence["frames"] = [
+        dict(
+            slot=i,
+            sample_offset=float(times[i]),
+            measured=bool(measured[i]),
+            fold=int(fold[i]),
+            track_cfo_hz=float(offsets[i]),
+            preamble_quality=float(quality[i]),
+            marker_sum_magnitude=round(float(abs(anchors[i])), 7),
+            marker_phase_deg=degrees(anchors[i]),
+            bit_magnitudes=np.round(abs(ids[i]), 7).tolist(),
+        )
+        for i in range(n)
+    ]
+    evidence["metrics"] = {}
+    evidence["bits"] = [{"bit": int(b)} for b in BITS]
+    for method, ref in references.items():
+        metrics, bit_results, aligned, aligned_markers = phase_metrics(
+            ref, ids, markers, measured, fold, targets, labelled
+        )
+        evidence["metrics"][method] = metrics
+        for bit, result in zip(evidence["bits"], bit_results, strict=True):
+            bit[method] = result
+        for frame, bit_values, marker_values in zip(
+            evidence["frames"], aligned, aligned_markers, strict=True
+        ):
+            frame[method + "_deg"] = [degrees(v) for v in bit_values]
+            frame[method + "_reserved_deg"] = [degrees(v) for v in marker_values]
     return evidence

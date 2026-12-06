@@ -135,11 +135,12 @@ def drain(pending, retired, destination, publish):
         fsync_directory(retired)
         shutil.rmtree(moved)
         event = {"archived_run": scan.name, "destination": str(destination / scan.name)}
-        if report and "adaptid01" in report:
+        if report and report.get("algorithm") in ("ADAPTID01", "ADAPTID02"):
+            algorithm = report["algorithm"]
             event.update(
-                algorithm=report["algorithm"],
+                algorithm=algorithm,
                 publish_seconds=round(publish_seconds, 3),
-                scored_visits=report["adaptid01"]["scored_visits"],
+                scored_visits=report[algorithm.lower()]["scored_visits"],
                 measured_frames=report["totals"]["measured_frames"],
                 decoded_visits=report["totals"]["decoded_visits"],
             )

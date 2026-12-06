@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import json
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -93,26 +94,31 @@ def test_serves_only_published_pngs_and_fails_closed_on_identity_or_symlinks(tmp
     assert client.post(URL).status_code == 405
 
 
-def test_adaptid01_serves_only_sealed_plots_and_compressed_measurements(tmp_path):
+@pytest.mark.parametrize("algorithm", ["ADAPTID01", "ADAPTID02"])
+def test_serves_versioned_sealed_plots_and_compressed_measurements(tmp_path, algorithm):
     store = AdaptiveIdScanStore(tmp_path)
     report = write_report(store, 1)
     key = report["run_id"]
     folder = store.root / key
     client = api(store)
     prefix = f"{URL}/{key}/artifacts"
-    name = "adaptid01-evidence.json.gz"
+    version = algorithm.lower()
+    name = f"{version}-evidence.json.gz"
+    plots = (f"{version}-phase.png", f"{version}-bits.png")
     data = gzip.compress(b'{"fold":0}')
     (folder / name).write_bytes(data)
     assert client.get(f"{prefix}/{name}").status_code == 404
-    report.update(algorithm="ADAPTID01", downloads=[name])
+    report.update(algorithm=algorithm, downloads=[name])
     report["artifact_sha256"][name] = hashlib.sha256(data).hexdigest()
-    for plot in ("adaptid01-phase.png", "adaptid01-bits.png"):
+    for plot in plots:
         (folder / plot).write_bytes(b"png")
         report["artifacts"].append(plot)
         report["artifact_sha256"][plot] = hashlib.sha256(b"png").hexdigest()
     (folder / "report.json").write_text(json.dumps(report))
-    assert client.get(URL).json()["items"][0]["algorithm"] == "ADAPTID01"
-    for plot in ("adaptid01-phase.png", "adaptid01-bits.png"):
+    assert client.get(URL).json()["items"][0]["algorithm"] == algorithm
+    other_version = "adaptid01" if version == "adaptid02" else "adaptid02"
+    assert client.get(f"{prefix}/{other_version}-evidence.json.gz").status_code == 404
+    for plot in plots:
         response = client.get(f"{prefix}/{plot}")
         assert response.headers["content-type"] == "image/png" and response.content == b"png"
     archive = client.get(f"{prefix}/{name}")

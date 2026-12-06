@@ -120,3 +120,28 @@ it("orders per-bit votes from MSB to LSB and preserves ties, missing signs and m
   expect(one).toHaveTextContent("50.0% (1 / 2)"); expect(one).toHaveTextContent("2 / 4");
   expect(lsb).toHaveTextContent("LSB 0"); expect(lsb).toHaveTextContent("No scored signs"); expect(lsb).toHaveTextContent("No scored folds");
 });
+
+it("shows the four training predictions, held frame totals and control vetoes in an ADAPTID02 scan", async () => {
+  const folds = Array.from({length:4}, (_,fold) => ({fold, training_slots:12, held_slots:4,
+    train_word_low15:0, training_weight:12, held_weight:4}));
+  const equal = {folds, supported_bits:15, supported_markers:4};
+  const sync = {...equal, supported_bits:14, folds:folds.map(f => ({...f,train_word_low15:f.fold===2?1:0,
+    training_weight:2,held_weight:.5}))};
+  const data = "adaptid02-evidence.json.gz";
+  const run = {...detail,algorithm:"ADAPTID02",adaptid02:phase,
+    downloads:[data],artifacts:[...detail.artifacts,"adaptid02-bits.png","adaptid02-phase.png"],
+    visits:[{...detail.visits[0],adaptid02:{status:"scored",same_frame:counts,shared_dwell:shared,
+      frame_holdout:{scheme:"random_frame_4fold", seed:20261206, weightings:{equal,sync},
+        control_count:7,qualified_controls:["wrong_time"]}}}]};
+  mockApi({[root+"?limit=25"]:{items:[run],next_before:null},[root+"/"+run.run_id]:run});
+  render(<AdaptiveIdScans/>);
+  expect(await screen.findByRole("heading",{name:"ADAPTID02 bit recovery"})).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Random frame holdout"));
+  const rows=within(screen.getByRole("table",{name:"Random frame holdout for pair 1"})).getAllByRole("row");
+  expect(rows).toHaveLength(5);
+  expect(within(rows[3]).getAllByRole("cell").map(c=>c.textContent)).toEqual(["12 / 4","0","1","2.00 / 0.500"]);
+  expect(screen.getByRole("table",{name:"Pooled held-frame checks for pair 1"})).toHaveTextContent("14 / 15");
+  expect(screen.getByText(/Passing controls 1 \/ 7/)).toHaveTextContent("wrong_time");
+  expect(screen.getAllByRole("img")).toHaveLength(4);
+  expect(screen.getByRole("link",{name:/Download per-frame/})).toHaveAttribute("href",root+"/"+run.run_id+"/artifacts/"+data);
+});

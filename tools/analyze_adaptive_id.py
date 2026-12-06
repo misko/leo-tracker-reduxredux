@@ -9,7 +9,7 @@ import numpy as np
 
 from leo.acquisition.adaptive_id import BLOCK_SAMPLES
 from leo.scanner.adaptive_id_detection import detect_edge
-from leo.scanner.adaptive_id_evidence import analyze_adaptid01_leg
+from leo.scanner.adaptive_id_evidence import analyze_adaptid01_leg, analyze_adaptid02_leg
 from leo.scanner.adaptive_id_evidence import decode_id as decode_id
 from leo.scanner.adaptive_id_evidence import load_reader as load_reader
 from leo.storage.fast_scan import immutable_json
@@ -28,7 +28,7 @@ def read_leg(root, leg):
     return np.frombuffer(payload, "<i2").reshape(-1, 2)
 
 
-def replay(directory, *, pilot_reader=detect_edge, id_reader=analyze_adaptid01_leg):
+def replay(directory, *, pilot_reader=detect_edge, id_reader=analyze_adaptid02_leg):
     root = directory.resolve()
     manifest = (root / "run.json").read_bytes()
     run = json.loads(manifest)
@@ -125,7 +125,9 @@ def replay(directory, *, pilot_reader=detect_edge, id_reader=analyze_adaptid01_l
         conditional_id_visits=sum(r["activity_state"] == "id_confirmed_active" for r in complete),
         association_basis="Successive RF dwells on one channel. Spacecraft linkage is unresolved.",
     )
-    if id_reader is analyze_adaptid01_leg:
+    if id_reader is analyze_adaptid02_leg:
+        result["algorithm"] = "ADAPTID02"
+    elif id_reader is analyze_adaptid01_leg:
         result["algorithm"] = "ADAPTID01"
     return result
 
@@ -134,15 +136,32 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_directory", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--algorithm",
+        choices=("ADAPTID01", "ADAPTID02"),
+        help="Defaults to ADAPTID02 for a new replay. A sealed replay keeps its version.",
+    )
     args = parser.parse_args(argv)
     canonical = args.run_directory / "analysis.json"
     path = args.output or canonical
     sealing = path.resolve() == canonical.resolve()
+    algorithm = args.algorithm
     if sealing and canonical.exists():
         previous = json.loads(canonical.read_bytes())
-        if "adaptid01_evidence_sha256" not in previous:
+        previous_version = previous.get("algorithm")
+        if previous_version not in ("ADAPTID01", "ADAPTID02") or (
+            f"{previous_version.lower()}_evidence_sha256" not in previous
+        ):
             parser.error("this run has a sealed earlier replay; use --output with a fresh path")
-    result = replay(args.run_directory)
+        if algorithm is not None and algorithm != previous_version:
+            parser.error(
+                "this replay is sealed with another algorithm; use --output with a fresh path"
+            )
+        algorithm = previous_version
+    if algorithm == "ADAPTID01":
+        result = replay(args.run_directory, id_reader=analyze_adaptid01_leg)
+    else:
+        result = replay(args.run_directory)
     if sealing:
         from tools.adaptid01_report import prepare_evidence
 

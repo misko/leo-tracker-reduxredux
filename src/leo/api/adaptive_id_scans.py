@@ -49,7 +49,7 @@ def adaptive_id_scan_router(store: AdaptiveIdScans | None) -> APIRouter:
             raise HTTPException(404)
         content = read(store.artifact, run_id, name)
         headers = {"X-Content-Type-Options": "nosniff"}
-        if name == "adaptid01-evidence.json.gz":
+        if name in ("adaptid01-evidence.json.gz", "adaptid02-evidence.json.gz"):
             headers["Content-Disposition"] = f'attachment; filename="{run_id}-{name}"'
             return Response(content, media_type="application/gzip", headers=headers)
         return Response(content, media_type="image/png", headers=headers)

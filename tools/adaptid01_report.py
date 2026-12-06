@@ -1,4 +1,4 @@
-"""Build the versioned ADAPTID01 evidence download, summaries and diagnostic figures."""
+"""Publish versioned evidence and phase diagnostics for adaptive ID scans."""
 
 import gzip
 import hashlib
@@ -11,50 +11,68 @@ from matplotlib.lines import Line2D
 
 from leo.storage.fast_scan import immutable_bytes
 
-ALGORITHM = "ADAPTID01"
-EVIDENCE = "adaptid01-evidence.json.gz"
-PLOTS = ("adaptid01-bits.png", "adaptid01-phase.png")
+ALGORITHMS = {"ADAPTID01", "ADAPTID02"}
 METHODS = {"same_frame": "same_frame", "shared_dwell": "shared_phase"}
 METRICS = {"id": "id", "marker": "markers", "measured_id": "measured_id", "pooled_id": "pooled_id"}
 
 
-def unavailable(reason):
+def artifact_names(algorithm):
+    if algorithm not in ALGORITHMS:
+        raise ValueError(f"unknown adaptiveID algorithm: {algorithm}")
+    key = algorithm.lower()
+    return f"{key}-evidence.json.gz", (f"{key}-bits.png", f"{key}-phase.png")
+
+
+def unavailable(reason, algorithm="ADAPTID01"):
     return dict(
-        schema="leo.adaptid01-dwell/v1", algorithm=ALGORITHM, status="unavailable", reason=reason
+        schema=f"leo.{algorithm.lower()}-dwell/v1",
+        algorithm=algorithm,
+        status="unavailable",
+        reason=reason,
     )
 
 
 def prepare_evidence(directory, analysis, run):
     """Seal the full evidence before the compact replay. Resume from either state."""
-    if analysis.get("algorithm") != ALGORITHM:
+    algorithm = analysis.get("algorithm")
+    if algorithm is None:
         return None, analysis
+    filename, _ = artifact_names(algorithm)
+    key = algorithm.lower()
+    receipt_key = f"{key}_evidence_sha256"
     if analysis.get("run_id") != run["run_id"]:
-        raise ValueError("ADAPTID01 replay identity differs from capture")
-    path = directory / EVIDENCE
-    if "adaptid01_evidence_sha256" in analysis:
+        raise ValueError(f"{algorithm} replay identity differs from capture")
+    path = directory / filename
+    if receipt_key in analysis:
         content = path.read_bytes()
-        if hashlib.sha256(content).hexdigest() != analysis["adaptid01_evidence_sha256"]:
-            raise ValueError("sealed ADAPTID01 evidence differs from replay")
+        if hashlib.sha256(content).hexdigest() != analysis[receipt_key]:
+            raise ValueError(f"sealed {algorithm} evidence differs from replay")
         evidence = json.loads(gzip.decompress(content))
-        if (evidence["schema"], evidence["run_id"], evidence["source_manifest_sha256"]) != (
-            "leo.adaptid01-evidence/v1",
+        if (
+            evidence["algorithm"],
+            evidence["schema"],
+            evidence["run_id"],
+            evidence["source_manifest_sha256"],
+        ) != (
+            algorithm,
+            f"leo.{key}-evidence/v1",
             run["run_id"],
             analysis["source_manifest_sha256"],
         ):
-            raise ValueError("ADAPTID01 evidence identity differs from replay")
+            raise ValueError(f"{algorithm} evidence identity differs from replay")
         return evidence, analysis
 
     visits, compact_pairs = [], []
     for raw, row in zip(run["pairs"], analysis["pairs"], strict=True):
         identity = row["id"]
-        evidence = identity.get("adaptid01")
+        evidence = identity.get(key)
         if evidence is None:
             if "id" in raw and raw["id"] is not None:
-                raise ValueError("completed ID replay lacks ADAPTID01 evidence")
-            evidence = unavailable("ID dwell unavailable")
-        if evidence["algorithm"] != ALGORITHM or evidence["schema"] != "leo.adaptid01-dwell/v1":
-            raise ValueError("unrecognized ADAPTID01 dwell")
-        native = {k: v for k, v in identity.items() if k != "adaptid01"}
+                raise ValueError(f"completed ID replay lacks {algorithm} evidence")
+            evidence = unavailable("ID dwell unavailable", algorithm)
+        if evidence["algorithm"] != algorithm or evidence["schema"] != f"leo.{key}-dwell/v1":
+            raise ValueError(f"unrecognized {algorithm} dwell")
+        native = {k: v for k, v in identity.items() if k != key}
         # The exact integer sample origin and the slot offset reproduce each native
         # sample time without converting the hardware counter to a floating number.
         leg = raw.get("id") or {}
@@ -76,10 +94,12 @@ def prepare_evidence(directory, analysis, run):
                 evidence=evidence,
             )
         )
-        compact_pairs.append({**row, "id": native})
+        compact_pairs.append(
+            {**row, "id": {k: v for k, v in native.items() if k != "frame_holdout"}}
+        )
     document = dict(
-        schema="leo.adaptid01-evidence/v1",
-        algorithm=ALGORITHM,
+        schema=f"leo.{key}-evidence/v1",
+        algorithm=algorithm,
         run_id=run["run_id"],
         source_manifest_sha256=analysis["source_manifest_sha256"],
         sample_rate_hz=run["sample_rate_hz"],
@@ -94,7 +114,7 @@ def prepare_evidence(directory, analysis, run):
     return document, {
         **analysis,
         "pairs": compact_pairs,
-        "adaptid01_evidence_sha256": hashlib.sha256(content).hexdigest(),
+        receipt_key: hashlib.sha256(content).hexdigest(),
     }
 
 
@@ -116,35 +136,72 @@ def visit_summary(dwell):
     return summary
 
 
+def holdout_summary(native):
+    holdout = native["frame_holdout"]
+    primary = holdout["primary"]
+    weights = {}
+    for method, scores in primary["weightings"].items():
+        weights[method] = {
+            "supported_bits": scores["supported_bits"],
+            "supported_markers": scores["supported_markers"],
+            "folds": [
+                {
+                    k: fold[k]
+                    for k in (
+                        "fold",
+                        "training_slots",
+                        "held_slots",
+                        "train_word_low15",
+                        "training_weight",
+                        "held_weight",
+                    )
+                }
+                for fold in scores["folds"]
+            ],
+        }
+    return dict(
+        scheme=holdout["scheme"],
+        seed=holdout["seed"],
+        weightings=weights,
+        control_count=len(holdout["controls"]),
+        qualified_controls=native["qualified_controls"],
+    )
+
+
 def add_summaries(report, evidence):
+    algorithm = evidence["algorithm"]
+    key = algorithm.lower()
+    download, plots = artifact_names(algorithm)
     for row, visit in zip(report["visits"], evidence["visits"], strict=True):
         if (row["pair_index"], row["channel"]) != (visit["pair_index"], visit["channel"]):
-            raise ValueError("ADAPTID01 evidence differs from report visits")
-        row["adaptid01"] = visit_summary(visit["evidence"])
-    scored = [v for v in report["visits"] if v["adaptid01"]["status"] == "scored"]
-    candidates = [
-        v["adaptid01"]["coherent_candidate_low15"]
-        for v in scored
-        if v["adaptid01"]["coherent_candidate_low15"] is not None
-    ]
+            raise ValueError(f"{algorithm} evidence differs from report visits")
+        row[key] = visit_summary(visit["evidence"])
+        if "frame_holdout" in visit["native"]:
+            row[key]["frame_holdout"] = holdout_summary(visit["native"])
+    scored = [v for v in report["visits"] if v[key]["status"] == "scored"]
     summary = dict(
         scored_visits=len(scored),
         measured_frames=sum(v["measured_frames"] for v in scored),
         fitted_slots=sum(v["clock_epochs"] for v in scored),
+    )
+    candidates = [
+        v[key]["coherent_candidate_low15"]
+        for v in scored
+        if v[key]["coherent_candidate_low15"] is not None
+    ]
+    summary.update(
         coherent_candidate_visits=len(candidates),
         coherent_candidate_ids_low15=sorted(set(candidates)),
     )
     for name in METHODS:
         summary[name] = {
-            f"{kind}_{count}": sum(v["adaptid01"][name][f"{kind}_{count}"] for v in scored)
+            f"{kind}_{count}": sum(v[key][name][f"{kind}_{count}"] for v in scored)
             for kind in METRICS
             for count in ("agree", "total")
         }
+    report[key] = summary
     report.update(
-        algorithm=ALGORITHM,
-        adaptid01=summary,
-        downloads=[EVIDENCE],
-        artifacts=[*report["artifacts"], *PLOTS],
+        algorithm=algorithm, downloads=[download], artifacts=[*report["artifacts"], *plots]
     )
 
 
@@ -176,7 +233,7 @@ def _empty(title, evidence):
 def bit_agreement(report, evidence):
     scored = _scored(evidence)
     if not scored:
-        return _empty("ADAPTID01 held-out bit agreement", evidence)
+        return _empty(f"{evidence['algorithm']} held-out bit agreement", evidence)
     fig = Figure(figsize=(12, max(5.1, 0.43 * len(scored) + 3.8)), layout="constrained")
     grid = fig.add_gridspec(2, 2, width_ratios=(2.5, 1))
     labels = [f"V{v['pair_index'] + 1} · Ch {v['channel']}" for v in scored]
@@ -213,7 +270,7 @@ def bit_agreement(report, evidence):
         label="Frames agreeing with the training word (%)",
     )
     ax = fig.add_subplot(grid[:, 1])
-    totals = report["adaptid01"]
+    totals = report[report["algorithm"].lower()]
     for name, mark, color, dy in (
         ("same_frame", "o", "#637588", -0.10),
         ("shared_dwell", "D", "#00645d", 0.10),
@@ -243,24 +300,37 @@ def bit_agreement(report, evidence):
         fontsize=8,
         frameon=False,
     )
-    fig.suptitle("ADAPTID01 · Held-out agreement by ID bit and visit", fontsize=15, weight="bold")
+    fig.suptitle(
+        f"{evidence['algorithm']} · Held-out agreement by ID bit and visit",
+        fontsize=15,
+        weight="bold",
+    )
     return fig
 
 
 def _disputed(visit):
-    words = [
-        w[k]
-        for w in visit["native"].get("marker_checks", {}).values()
-        for k in ("subset_a_number", "subset_b_number")
-        if w.get(k) is not None
-    ]
+    native = visit["native"]
+    if "frame_holdout" in native:
+        words = [
+            f["train_word_low15"]
+            for w in native["frame_holdout"]["primary"]["weightings"].values()
+            for f in w["folds"]
+            if f["train_word_low15"] is not None
+        ]
+    else:
+        words = [
+            w[k]
+            for w in native.get("marker_checks", {}).values()
+            for k in ("subset_a_number", "subset_b_number")
+            if w.get(k) is not None
+        ]
     return {b for b in range(15) if len({(w >> b) & 1 for w in words}) > 1}
 
 
 def frame_phase(report, evidence):
     scored = _scored(evidence)
     if not scored:
-        return _empty("ADAPTID01 per-frame carrier phase", evidence)
+        return _empty(f"{evidence['algorithm']} per-frame carrier phase", evidence)
     # Deterministic display selection. Preserve all frames and bits in the download.
     visits = sorted(
         scored,
@@ -326,7 +396,11 @@ def frame_phase(report, evidence):
                 ax.set_ylabel("Phase (°)")
             if row == len(visits) - 1:
                 ax.set_xlabel("Time in ID dwell (ms)")
-    fig.suptitle("ADAPTID01 · Per-frame phase on selected ID carriers", fontsize=15, weight="bold")
+    fig.suptitle(
+        f"{evidence['algorithm']} · Per-frame phase on selected ID carriers",
+        fontsize=15,
+        weight="bold",
+    )
     fig.supxlabel(
         "Teal marks measured starts, gray marks predicted slots. Blue favors 0, tan favors 1. "
         "Tested word endpoints: MSB 14 and LSB 0. Each panel shows only its named bit.",

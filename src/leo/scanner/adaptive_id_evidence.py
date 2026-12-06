@@ -11,6 +11,7 @@ import numpy as np
 from scipy.io import loadmat
 
 from leo.acquisition.adaptive_id import BANKS, RATE, WIDTH, frequencies
+from leo.scanner import adaptid02
 from leo.scanner.adaptid01 import receipt, supporting_evidence
 
 DECODER = Path("/opt/leo-satellite-id/decoder/releases/20261127-v2")
@@ -39,7 +40,7 @@ def load_reader():
     return module, loadmat(DECODER / "sssVec.mat")["sssVecFull"].ravel()
 
 
-def decode_id(iq, *, include_phase=False):
+def decode_id(iq, *, include_phase=False, frame_holdout=False):
     """Score the dominant blind timing cluster in one continuous ID observation."""
     row = dict(
         status="abstain",
@@ -76,6 +77,17 @@ def decode_id(iq, *, include_phase=False):
     correct, wrong_symbol, quality = reader.pool.extract(iq, times, offsets, sss)
     wrong_time, _, _ = reader.pool.extract(iq, times + 3200, offsets, sss)
     phase_null, _, _ = reader.pool.extract(iq, times, offsets, sss, phase_null=True)
+    if frame_holdout:
+        return row | adaptid02.evaluate(
+            reader.pool,
+            (correct, wrong_symbol, wrong_time, phase_null),
+            times,
+            offsets,
+            measured,
+            quality,
+            SPLIT_SEED,
+            include_phase=include_phase,
+        )
     # The frozen fitter divides input rows in half. One permutation gives every
     # placement and both weightings exactly the same random partition.
     order = np.random.default_rng(SPLIT_SEED).permutation(len(times))
@@ -133,7 +145,15 @@ def _unreadable(status, reason, flags):
     )
 
 
-def analyze_id_leg(iq, *, channel: int, actual_if_hz: int, quality_flags=(), include_phase=False):
+def analyze_id_leg(
+    iq,
+    *,
+    channel: int,
+    actual_if_hz: int,
+    quality_flags=(),
+    include_phase=False,
+    frame_holdout=False,
+):
     """Return one identification and a positive/unlabeled activity decision for this ID dwell."""
     flags = list(quality_flags)
     samples = np.asarray(iq)
@@ -149,7 +169,10 @@ def analyze_id_leg(iq, *, channel: int, actual_if_hz: int, quality_flags=(), inc
             "invalid", "actual IF outside the narrow reader's +/-100 Hz tuning tolerance", flags
         )
     try:
-        row = decode_id(samples, include_phase=True) if include_phase else decode_id(samples)
+        if frame_holdout:
+            row = decode_id(samples, include_phase=include_phase, frame_holdout=True)
+        else:
+            row = decode_id(samples, include_phase=True) if include_phase else decode_id(samples)
     except Exception as exc:
         return _unreadable("error", f"{type(exc).__name__}: {exc}", flags)
     lock = row["measured_epochs"] >= 8 and "timing" in row
@@ -183,3 +206,30 @@ def analyze_adaptid01_leg(iq, *, channel: int, actual_if_hz: int, quality_flags=
         status = "error" if row["status"] == "error" else "unavailable"
         row["adaptid01"] = receipt(status, row.get("reason", "no qualifying frame clock"))
     return row
+
+
+def analyze_adaptid02_capture_leg(iq, *, channel: int, actual_if_hz: int, quality_flags=()):
+    """Capture and feedback path using the same four-fold gate as replay."""
+    return analyze_id_leg(
+        iq,
+        channel=channel,
+        actual_if_hz=actual_if_hz,
+        quality_flags=quality_flags,
+        frame_holdout=True,
+    ) | {"algorithm": adaptid02.ALGORITHM}
+
+
+def analyze_adaptid02_leg(iq, *, channel: int, actual_if_hz: int, quality_flags=()):
+    """Four-fold replay with per-frame carrier diagnostics."""
+    row = analyze_id_leg(
+        iq,
+        channel=channel,
+        actual_if_hz=actual_if_hz,
+        quality_flags=quality_flags,
+        include_phase=True,
+        frame_holdout=True,
+    )
+    if "adaptid02" not in row:
+        status = "error" if row["status"] == "error" else "unavailable"
+        row["adaptid02"] = adaptid02.receipt(status, row.get("reason", "no qualifying frame clock"))
+    return row | {"algorithm": adaptid02.ALGORITHM}

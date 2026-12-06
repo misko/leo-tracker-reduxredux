@@ -151,10 +151,10 @@ def test_empty_failed_capture_publishes_reason_and_zero_eligible_visits(tmp_path
     assert report["error"] == "station busy"
     assert report["totals"]["pairs"] == 0 and report["totals"]["matched"]["eligible"] == 0
     assert len(report["channels"]) == 4
-    assert report["algorithm"] == "ADAPTID01"
-    assert report["adaptid01"]["scored_visits"] == 0
-    assert report["adaptid01"]["shared_dwell"]["id_total"] == 0
-    assert (folder / "adaptid01-phase.png").read_bytes().startswith(b"\x89PNG")
+    assert report["algorithm"] == "ADAPTID02"
+    assert report["adaptid02"]["scored_visits"] == 0
+    assert report["adaptid02"]["shared_dwell"]["id_total"] == 0
+    assert (folder / "adaptid02-phase.png").read_bytes().startswith(b"\x89PNG")
     ledger = json.loads(gzip.decompress((folder / report["downloads"][0]).read_bytes()))
     assert ledger["visits"] == []
 
@@ -212,7 +212,7 @@ def test_adaptid01_evidence_compact_sealing_and_retry(tmp_path, monkeypatch):
     assert report["adaptid01"]["shared_dwell"]["marker_agree"] == 7
     assert report["adaptid01"]["shared_dwell"]["id_total"] == 11
     assert (report["adaptid01"]["measured_frames"], report["adaptid01"]["fitted_slots"]) == (8, 11)
-    ledger = json.loads(gzip.decompress((folder / support.EVIDENCE).read_bytes()))
+    ledger = json.loads(gzip.decompress((folder / "adaptid01-evidence.json.gz").read_bytes()))
     assert ledger["source_manifest_sha256"] == report["source_manifest_sha256"]
     assert ledger["visits"][1]["evidence"]["frames"] == frames
     assert ledger["visits"][1]["first_sample_counter"] == "18014398509481984"
@@ -220,9 +220,69 @@ def test_adaptid01_evidence_compact_sealing_and_retry(tmp_path, monkeypatch):
     # A default CLI replay must produce exactly the automatic run's compact receipt.
     from tools import analyze_adaptive_id
 
-    monkeypatch.setattr(analyze_adaptive_id, "replay", lambda _: replay)
+    monkeypatch.setattr(analyze_adaptive_id, "replay", lambda _, **_kwargs: replay)
     analyze_adaptive_id.main([str(folder)])
     assert pub.digest((folder / "analysis.json").read_bytes()) == report["analysis_sha256"]
-    (folder / support.EVIDENCE).write_bytes(b"corrupted")
+    (folder / "adaptid01-evidence.json.gz").write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="download corrupted"):
         pub.publish(folder)
+
+
+def test_adaptid02_compacts_gate_details_and_preserves_folds_in_sealed_download(
+    tmp_path, monkeypatch
+):
+    folder, _, replay = scan(tmp_path)
+    replay["algorithm"] = "ADAPTID02"
+    from tools import adaptid01_report as support
+
+    for pair in replay["pairs"]:
+        pair["id"]["adaptid02"] = support.unavailable("no clock", replay["algorithm"])
+    identity = replay["pairs"][1]["id"]
+    folds = [
+        dict(
+            fold=i,
+            training_slots=12,
+            held_slots=4,
+            train_word_low15=0,
+            training_weight=12.0,
+            held_weight=4.0,
+            id_projection=[0.1] * 15,
+            marker_projection=[0.1] * 4,
+        )
+        for i in range(4)
+    ]
+    weights = {
+        label: dict(folds=folds, supported_bits=15, supported_markers=4)
+        for label in ("equal", "sync")
+    }
+    identity.update(
+        qualified_controls=[],
+        frame_holdout=dict(
+            scheme="random_frame_4fold",
+            seed=20261206,
+            fold_by_slot=[0, 1, 2, 3] * 4,
+            primary={"weightings": weights},
+            controls={str(i): {} for i in range(7)},
+        ),
+    )
+    monkeypatch.setattr(pub, "replay", lambda _: replay)
+    result = pub.publish(folder)
+    assert not (folder / "adaptid01-evidence.json.gz").exists()
+    assert result["downloads"] == ["adaptid02-evidence.json.gz"]
+    assert result["artifacts"] == [
+        "timeline.png",
+        "yield.png",
+        "adaptid02-bits.png",
+        "adaptid02-phase.png",
+    ]
+    ledger = json.loads(gzip.decompress((folder / result["downloads"][0]).read_bytes()))
+    assert ledger["schema"] == "leo.adaptid02-evidence/v1"
+    assert ledger["visits"][1]["native"]["frame_holdout"] == identity["frame_holdout"]
+    gate = result["visits"][1]["adaptid02"]["frame_holdout"]
+    assert gate["control_count"] == 7
+    assert gate["weightings"]["equal"]["folds"][0]["train_word_low15"] == 0
+    assert "id_projection" not in gate["weightings"]["equal"]["folds"][0]
+    compact = json.loads((folder / "analysis.json").read_bytes())
+    assert compact["adaptid02_evidence_sha256"] == result["artifact_sha256"][result["downloads"][0]]
+    assert "frame_holdout" not in compact["pairs"][1]["id"]
+    assert pub.publish(folder) == result
