@@ -1,0 +1,9 @@
+# Particle proposals from additional training frames
+
+Start from the locked within-clip particle filter. It initializes on 48 training frames and refreshes after 192 when eligible. Its forward and completed-window likelihood multipliers are 8 and 2 respectively. Keep the six held spacecraft groups, ten development groups, native folds and physical frame mask from the archived comparison.
+
+At 750 ms offer a new population of orbital trajectories fit to the full prefix of training frames when more than 192 are available. Pending completion of that prefix, forward predictions continue to use the original filter. Test replacing the previous population and giving equal mass to old and new. Each population carries its previous relative state probabilities. Subsequent training measurements update both populations and their relative mass. The posterior evidence for a new population uses only measurements after it was proposed. The inputs and scoring rules remain those of the earlier filter.
+
+At clip completion, separately offer particles generated from the archived full outer-training-fold candidate set. Test 50% and 100% fresh mass, with a third option retaining half the old mass after the 750 ms mixed update. This proposal can only be used retrospectively. Whole-fold input hashes, slot IDs and reference output counts are checked. The weights are composite RF evidence weights. These mixtures are empirical approximations.
+
+Separately for forward and retrospective estimation, choose the largest development target sign agreement less the mean at the three wrong placements. Freeze that choice before scoring confirmation. Report fixed controls, Brier score on qualified signs, the 0–15 and 16–42 bands and 3D position/velocity discrepancy against the already selected causal orbital candidate. The orbital comparison enters scoring alone. Previously studied groups are reused, so only the new algorithm selection is held away from the six reserved groups.

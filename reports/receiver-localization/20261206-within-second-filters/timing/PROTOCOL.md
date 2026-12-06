@@ -1,0 +1,9 @@
+# Within-burst variation in the coordinate epoch
+
+Use every clock in the historical part of the frozen causal comparison with a common FULLSAMP07 prediction. Preserve the released random folds and the protected trajectory for each fold. This is an offline smoother conditional on the training-only full-window fit. It cannot be used to claim real-time prediction.
+
+Test a single small timing displacement shared by X, Y and Z. The candidate offsets are zero and ±1, 4, 16, 64, 256, 1024, 4096, 16384 and 65536 ticks of the receiver's 480 MHz timing grid. These represent up to 137 microseconds of displacement along the fitted path. They are numerical search points, independent of receiver UTC or orbital catalog times.
+
+Divide the clip into 50 ms blocks. In each block, use only training frames and target signs from bits 16–42 where both readers agree above the release threshold of 0.55. Use only bit positions on which candidates can differ. Give each training frame at most one unit of signed evidence, averaging its ±1 matches over eligible discriminating signs across all three axes. Start with prior weight 0.5 on zero and distribute 0.5 uniformly among the nonzero displacements. A fixed-displacement control sums training evidence over the clip. A path model can stay at its current displacement with probability 0.90, or move one step along the ordered grid with probability 0.05 in each direction. At the grid edges, retain the unused transition probability. Viterbi chooses one whole path using the same training frames. Both models report actual selected trajectories.
+
+Grade separately on the held target signs and all three wrong placements. Compare the baseline, constant offset and variable path on the identical signs for each bit band. Bootstrap at the level of connected spacecraft/capture-cycle clusters. Regard an RF improvement as conditional. This test cannot establish a physical change in the spacecraft's velocity or a receiver-clock error.

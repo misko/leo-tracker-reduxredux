@@ -1,0 +1,20 @@
+# Satellite states from one second of RF without a receiver position
+
+The replay estimated a rotating Earth-centered, Earth-fixed satellite state at 500 ms for each clock. It used one second of signed XYZ carrier evidence and a near-circular low Earth orbit prior. The original solver includes a rooftop horizon cut, station-centered axis proposals and a preferred altitude obtained from earlier station-selected catalog matches. All three would give the location inversion advance information.
+
+The modified proposal search covers −7,500 to +7,500 km on each Cartesian component. The satellite may be at any longitude or latitude. The orbital prior admits ellipsoidal heights between 225 and 850 km with equal height penalty, and retains the radial-speed and departure-from-circular-speed penalties from the original solver. A generic 537.5 km seed and global shell grid replace the previous altitude statistic. The alternate component-velocity search gets a flat prior. The receiver is stationary on the Earth only in the later receiver-location calculation.
+
+Each fit receives the finite signed soft data, the recording label for fold hashing, and times relative to the capture. The inputs are direct archived D24 RF measurements at the target and three displaced controls. The archived IQ extraction verified native receiver counter, preamble timing, CFO and science hashes. The replay verifies each of the two input tensor hashes and equates its slots, fold, hardware counter and time to the other reader. The fit does not ingest an archived winning state, a receiver coordinate, a satellite identity, a TLE or a UTC timestamp. The observations remain conditional on prior frame acquisition and known field layout. The 16-recording corpus was previously selected for signal and availability of a position-associated candidate reference orbit. This is a blind inference on a previously selected sample.
+
+The original four random physical-frame folds were retained. The search proposes XY, XZ and YZ families, their alternate velocities and the symmetric prefix fallback. For each held fold, the output contains each distinct eligible candidate. Conditional mixture weights follow the existing particle convention of a softmax of 16 times the RF-plus-orbital training score. Each of the four overlapping training folds has equal mass. These are empirical sensitivity weights; common clock error, satellite state model error and unproposed trajectories can broaden errors beyond the mixture.
+
+| Data | Recordings | Held frames | Held target sign agreement | Median satellite position discrepancy | Median satellite velocity discrepancy |
+|---|---:|---:|---:|---:|---:|
+| Development | 10 | 5,722 | 71.52% | 4.80 km | 5.23 m/s |
+| Reserved | 6 | 3,559 | 70.36% | 5.08 km | 5.95 m/s |
+
+These counts include all native clean frames for the six clocks, including early frames before the prior filters could predict. Discrepancies compare each recording's componentwise median fold-winner error at the frame nearest the midpoint to the historical causal candidate TLE, only after the fits have been frozen. The development 90th-percentile discrepancies were 9.88 km and 10.55 m/s. The catalog associations were previously chosen using position; both orbital-element and wall-clock errors contribute to the differences. The held test does not establish calibrated satellite-state probabilities.
+
+Four of the six reserved clocks retained some probability weight for trial positions over 100 km from the median fold winner. The associated masses were 2.0%, 6.4%, 10.9% and 16.3%. The 15:17:21 UTC clock illustrates a second uncertainty source. Its candidate spread was below a millimetre, while the median position discrepancy from the reference orbit was 9.12 km. Retaining the candidates alone can substantially understate common uncertainty.
+
+[Reserved state hypotheses](candidates.csv) · [Per-clock checks](diagnostics.csv) · [Development state discrepancies](development/diagnostics.csv) · [RF input provenance](INPUTS.md) · [Site-blind refit](refit.py) · [Evaluation](diagnostics.py)

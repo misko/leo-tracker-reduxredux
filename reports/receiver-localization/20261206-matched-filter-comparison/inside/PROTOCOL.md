@@ -1,0 +1,7 @@
+# Matched one-second trajectory comparison
+
+Use the saved 16 quarter-filter clocks, selected from distinct original capture cycles and candidate spacecraft with at least 24 acquired frames in every quarter. Use their original four random-fold labels. No held observation can fit or update a trajectory. The prior study derived the frame roster and carrier readings from the full clip.
+
+Compare the released whole-clip trajectory, the previous study's frozen and recursively weighted initial particle bank, and the forward quarter-window EKF. Include the independent same-quarter and previous-quarter trajectories and the previous smoother. Score the same physical slots and two-reader-qualified bits after both forward methods can forecast. The existing particle scorer receives the selected score slots only as a scoring mask; its warm-up and updates use the original training complement. For the orbit comparison freeze the preexisting causal TLE and position-derived association. Grade all three displaced control placements. Count entire clips, frames before warm-up, matched frames, qualified signs, scan-level median vector errors, and case-resampled paired intervals.
+
+Also run FULLSAMP07 from scratch on all completed quarters of training data at each EKF cutoff. Grade this additional causal control on its intersection with the primary sample and describe any abstention. The recursive particle bank updates every training frame, so it can incorporate frames from the current quarter unavailable to either completed-quarter method.
