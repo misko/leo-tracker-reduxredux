@@ -8,10 +8,12 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tools import adaptid04_doppler
 from tools.adaptid04_edges import run_edges, write_csv
 from tools.run_satellite_id_scan import write_json
 
-PLOTS = ("edge-doppler.png", "candidate-timing.png", "cadence.png")
+ORIGINAL_PLOTS = ("edge-doppler.png", "candidate-timing.png", "cadence.png")
+PLOTS = (adaptid04_doppler.PNG, *ORIGINAL_PLOTS)
 DOWNLOADS = (
     "edge-lanes.csv",
     "native-visits.csv",
@@ -99,7 +101,8 @@ def publish(scan: Path):
             manifest["state"] not in ("stopped", "failed")
             or saved["status"] != ("complete" if complete else "failed")
             or bool(saved["native"]) != complete
-            or saved["artifacts"] != (list(PLOTS) if complete else [])
+            or saved["artifacts"]
+            not in ((list(PLOTS), list(ORIGINAL_PLOTS)) if complete else ([],))
             or saved["downloads"] != (list(DOWNLOADS) if complete else [])
         ):
             raise ValueError("published native inventory differs from its terminal status")
@@ -141,6 +144,9 @@ def publish(scan: Path):
             ):
                 raise ValueError("ID replay count differs from hardware visit ledger")
             paired = paired_counts(out)
+            (out / adaptid04_doppler.PNG).write_bytes(
+                adaptid04_doppler.overlay_png(out, scan.name, ids["candidates"])
+            )
             report.update(
                 status="complete",
                 artifacts=list(PLOTS),

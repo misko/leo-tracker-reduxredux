@@ -7,6 +7,7 @@ from pathlib import Path
 
 RUN_ID = r"adaptive-id-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}"
 DOPPLER_PLOT = "adaptid03-doppler.png"
+EDGE_ID_DOPPLER = "edge-id-doppler.png"
 PLOTS = frozenset(
     (
         "timeline.png",
@@ -17,6 +18,7 @@ PLOTS = frozenset(
         "adaptid02-phase.png",
         DOPPLER_PLOT,
         "edge-doppler.png",
+        EDGE_ID_DOPPLER,
         "candidate-timing.png",
         "cadence.png",
     )
@@ -55,7 +57,11 @@ class AdaptiveIdScanStore:
         return path
 
     def detail(self, run_id: str) -> dict:
-        report = json.loads(self._file(run_id, "report.json").read_bytes())
+        return self._read_report(run_id, include_native_plot=True)
+
+    def _read_report(self, run_id: str, *, include_native_plot: bool) -> dict:
+        raw = self._file(run_id, "report.json").read_bytes()
+        report = json.loads(raw)
         if (
             report["schema"] not in {"leo.adaptive-id-report/v1", "leo.adaptive-id-report/v2", "leo.adaptive-id-report/v3"}
             or report["run_id"] != run_id
@@ -64,6 +70,8 @@ class AdaptiveIdScanStore:
         if report["schema"] == "leo.adaptive-id-report/v3":
             if report["algorithm"] != "ADAPTID04" or (report["status"] == "complete" and not report.get("native")):
                 raise ValueError("invalid native adaptiveID report")
+            if include_native_plot and report["status"] == "complete" and EDGE_ID_DOPPLER not in report["artifacts"]:
+                self._add_edge_id_doppler(run_id, report, raw)
             return report
         try:
             path = self._file(run_id, "adaptid03-doppler.json")
@@ -81,6 +89,28 @@ class AdaptiveIdScanStore:
         report["artifact_sha256"][DOPPLER_PLOT] = publication["png_sha256"]
         return report
 
+    def _add_edge_id_doppler(self, run_id: str, report: dict, raw_report: bytes) -> None:
+        try:
+            path = self._file(run_id, "edge-id-doppler.json")
+        except FileNotFoundError:
+            return
+        publication = json.loads(path.read_bytes())
+        source = report["source_manifest_sha256"]
+        if (
+            publication["schema"] != "leo.adaptid04-edge-id-doppler/v1"
+            or publication["run_id"] != run_id
+            or not re.fullmatch("[0-9a-f]{64}", source)
+            or publication["source_manifest_sha256"] != source
+            or publication["report_sha256"] != hashlib.sha256(raw_report).hexdigest()
+            or not re.fullmatch("[0-9a-f]{64}", publication["png_sha256"])
+        ):
+            raise ValueError("ADAPTID04 edge and ID Doppler plot does not match its report")
+        with self._file(run_id, EDGE_ID_DOPPLER).open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != publication["png_sha256"]:
+                raise ValueError("ADAPTID04 edge and ID Doppler PNG checksum mismatch")
+        report["artifacts"] = [EDGE_ID_DOPPLER, *report["artifacts"]]
+        report["artifact_sha256"][EDGE_ID_DOPPLER] = publication["png_sha256"]
+
     def page(self, limit: int, before: str | None = None) -> dict:
         try:
             keys = sorted(
@@ -96,7 +126,8 @@ class AdaptiveIdScanStore:
         items = []
         for key in keys:
             try:
-                report = self.detail(key)
+                # The history summary has no figures. Leave backfilled PNG I/O to the selected scan.
+                report = self._read_report(key, include_native_plot=False)
             except FileNotFoundError:
                 # The publisher seals report.json after the last PNG.
                 continue

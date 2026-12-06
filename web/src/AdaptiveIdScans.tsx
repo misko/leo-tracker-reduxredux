@@ -72,6 +72,7 @@ interface Report extends Scan {
   receiver_totals?: Record<string, Totals>; different_id_visits?: number;
 }
 const captions: Record<string, string> = {
+  "edge-id-doppler.png": "Edge Doppler and ID-read CFO",
   "edge-doppler.png": "Native edge pilot Doppler by channel and receiver",
   "candidate-timing.png": "Measured ID frame starts and repeated low-15 words by channel and receiver",
   "cadence.png": "Window gaps and same-channel revisits from the radio sample counters",

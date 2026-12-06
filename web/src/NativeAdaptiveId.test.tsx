@@ -13,7 +13,7 @@ const summary = {
 };
 const edge = {visits:5, passing_physical_visits:2, valid_receiver_windows:10, passing_receiver_windows:3};
 const primary = {ch:1, word:0, visits:3, discovery_visits:2, heldout_visits:1, heldout_visit_numbers:[17], peak_measured:7};
-const report = {...summary, artifacts:["edge-doppler.png","candidate-timing.png","cadence.png"],
+const report = {...summary, artifacts:["edge-doppler.png","candidate-timing.png","cadence.png","edge-id-doppler.png"],
   downloads:["candidate-witnesses.csv"], native:{
     edge:{total:edge,channels:{"1":edge}},
     edge_id_yield:[{channel:1,edge:"matched",usable_pairs:9,measured:3,four_starts:1},
@@ -54,6 +54,8 @@ it("shows native evidence, separate held-out and standard counts, settings and s
   for (const name of report.artifacts) {
     expect(screen.getAllByRole("img").some(image => image.getAttribute("src") === `${base}/${run}/artifacts/${name}`)).toBe(true);
   }
+  const plot = screen.getByRole("img",{name:"Edge Doppler and ID-read CFO"});
+  expect(plot.closest("a")).toHaveAttribute("href",`${base}/${run}/artifacts/edge-id-doppler.png`);
   expect(screen.getByRole("link",{name:/Candidate witness pairs/})).toHaveAttribute("href",`${base}/${run}/artifacts/candidate-witnesses.csv`);
   expect(screen.queryByRole("table",{name:"Captured edge and ID visits"})).not.toBeInTheDocument();
 });
