@@ -4,6 +4,8 @@ The **50 × 50 km prior study** reuses 2,048 sets of one-second observations at 
 
 The worldwide study starts with a prior uniform across the surface of the Earth. The single-second analysis explains the range-rate geometry and the rooftop measurements used to calibrate satellite-state and timing uncertainty. [Worldwide study](20261206-multisat-receiver/REPORT.md) · [One-second study](20261206-single-second-receiver/REPORT.md) · [Analytic derivation](20261206-single-second-receiver/analytic/DERIVATION.md)
 
+The published ALGO08v3 comparison includes the 455-recording field benchmark, six real one-second roof recordings scored against the same regional prior, and fresh 25 km versus 50 km replays on the same ALGO08v3 waveforms. [Comparison with ALGO08v3](comparison/README.md)
+
 ## Reproduce the bounded study from the saved observations
 
 From the repository root on Linux, with Python 3.12, a C++17 compiler and GNU Make, run the following. The numerical studies run entirely offline after installing their Python dependencies.
