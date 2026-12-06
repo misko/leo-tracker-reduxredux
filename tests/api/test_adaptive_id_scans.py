@@ -94,6 +94,18 @@ def test_serves_only_published_pngs_and_fails_closed_on_identity_or_symlinks(tmp
     assert client.post(URL).status_code == 405
 
 
+def test_dual_reports_share_history_with_single_receiver_scans(tmp_path):
+    store = AdaptiveIdScanStore(tmp_path)
+    old = write_report(store, 1)
+    dual = write_report(store, 2) | {"schema": "leo.adaptive-id-report/v2", "receiver_ids": [0, 1]}
+    (store.root / dual["run_id"] / "report.json").write_text(json.dumps(dual))
+    client = api(store)
+    assert client.get(f"{URL}/{dual['run_id']}").json() == dual
+    items = client.get(URL).json()["items"]
+    assert items[0]["receiver_ids"] == [0, 1]
+    assert items[1]["run_id"] == old["run_id"] and "receiver_ids" not in items[1]
+
+
 @pytest.mark.parametrize("algorithm", ["ADAPTID01", "ADAPTID02"])
 def test_serves_versioned_sealed_plots_and_compressed_measurements(tmp_path, algorithm):
     store = AdaptiveIdScanStore(tmp_path)

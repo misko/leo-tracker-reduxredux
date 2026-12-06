@@ -5,38 +5,109 @@ import hashlib
 import json
 from pathlib import Path
 
-import numpy as np
-
 from leo.acquisition.adaptive_id import BLOCK_SAMPLES
 from leo.scanner.adaptive_id_detection import detect_edge
 from leo.scanner.adaptive_id_evidence import analyze_adaptid01_leg, analyze_adaptid02_leg
 from leo.scanner.adaptive_id_evidence import decode_id as decode_id
 from leo.scanner.adaptive_id_evidence import load_reader as load_reader
+from leo.scanner.adaptive_id_receivers import (
+    DUAL_IQ_LAYOUT,
+    dwell_quality,
+    science_samples,
+    score_receivers,
+)
 from leo.storage.fast_scan import immutable_json
 
 
-def read_leg(root, leg):
-    filename = (root / leg["file"]).resolve()
-    if not filename.is_relative_to(root) or leg["sample_count"] <= 0:
-        raise ValueError("invalid adaptiveID science file")
+def checked_bytes(root, name, digest):
+    filename = (root / name).resolve()
+    if not filename.is_relative_to(root):
+        raise ValueError("invalid adaptiveID file path")
+    payload = filename.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError(f"hash mismatch: {filename.name}")
+    return payload
+
+
+def verify_dual_buffers(root, leg, gain_db):
+    from leo.acquisition.adaptive_id import unpack_dual_metadata
+
+    if (
+        leg["receiver_ids"],
+        leg["rx_mask"],
+        leg["enabled_scan_mask"],
+        leg["bytes_per_time_sample"],
+        leg["metadata_format"],
+    ) != ([0, 1], 3, 15, 8, "SGM1-v6"):
+        raise ValueError("unsupported physical receiver layout in dual dwell")
+    attestation = leg["attestation"]
+    if (
+        attestation["rfic_rate_hz"],
+        attestation["fpga_rate_hz"],
+        attestation["sample_size"],
+        attestation["actual_if_hz"],
+        attestation["receiver_gains_db"],
+    ) != (10_000_000, 10_000_000, 8, leg["actual_if_hz"], [gain_db, gain_db]):
+        raise ValueError("dual readback of rates, gain, byte width or tuning differs from scan")
+    raw = checked_bytes(root, leg["metadata_file"], leg["metadata_sha256"])
+    endpoint = checked_bytes(root, leg["witness_file"], leg["witness_sha256"])
+    record_bytes = leg["metadata_record_bytes"]
+    count, remainder = divmod(leg["sample_count"], BLOCK_SAMPLES)
+    guard = leg["first_sample_counter"] - BLOCK_SAMPLES
+    if (
+        remainder
+        or record_bytes < 8
+        or len(raw) != (count + 2) * record_bytes
+        or len(endpoint) != BLOCK_SAMPLES * 8
+        or leg["guard_samples"] != BLOCK_SAMPLES
+        or leg["guard_first_sample_counter"] != guard
+        or leg["witness_first_sample_counter"] != leg["end_sample_counter"]
+    ):
+        raise ValueError("dual guard, science and witness geometry differs from receipt")
+    ownership_epoch = None
+    for i in range(count + 2):
+        record = raw[i * record_bytes : (i + 1) * record_bytes]
+        block = unpack_dual_metadata(record, gain_db=gain_db)
+        if i == 0:
+            ownership_epoch = block.ownership_epoch
+        if (
+            block.buffer_sequence != i
+            or block.stream_id != leg["stream_id"]
+            or block.missing_samples_before
+            or block.ownership_epoch != ownership_epoch
+            or block.samples_per_channel != BLOCK_SAMPLES
+            or block.iq_payload_bytes != BLOCK_SAMPLES * 8
+            or block.first_sample_sequence != guard + i * BLOCK_SAMPLES
+        ):
+            raise ValueError("dual native counters or payload geometry disagree with receipt")
+
+
+def read_leg(root, leg, receiver_ids=(0,), *, gain_db=None):
     length = leg["sample_count"]
     if leg["end_sample_counter"] - leg["first_sample_counter"] != length:
         raise ValueError("science counter interval differs from sample count")
-    payload = filename.read_bytes()
-    if len(payload) != 4 * length or hashlib.sha256(payload).hexdigest() != leg["sha256"]:
-        raise ValueError(f"science length or hash mismatch: {filename.name}")
-    return np.frombuffer(payload, "<i2").reshape(-1, 2)
+    payload = checked_bytes(root, leg["file"], leg["sha256"])
+    samples = science_samples(payload, length, receiver_ids)
+    if len(receiver_ids) == 2:
+        verify_dual_buffers(root, leg, gain_db)
+        if any(
+            leg.get(key) != value for key, value in dwell_quality(samples, receiver_ids).items()
+        ):
+            raise ValueError("dual receiver quality disagrees with saved IQ")
+        return samples
+    return samples[:, 0, :]
 
 
 def replay(directory, *, pilot_reader=detect_edge, id_reader=analyze_adaptid02_leg):
     root = directory.resolve()
     manifest = (root / "run.json").read_bytes()
     run = json.loads(manifest)
-    if (run["schema"], run["sample_rate_hz"], run["rf_bandwidth_hz"], run["receiver_ids"]) != (
-        "leo.adaptive-id-scan/v1",
-        10_000_000,
-        8_000_000,
-        [0],
+    receiver_ids = run["receiver_ids"]
+    dual = run["schema"] == "leo.adaptive-id-scan/v2"
+    if (
+        (run["sample_rate_hz"], run["rf_bandwidth_hz"]) != (10_000_000, 8_000_000)
+        or (dual and (receiver_ids != [0, 1] or run.get("iq_layout") != DUAL_IQ_LAYOUT))
+        or (not dual and (run["schema"] != "leo.adaptive-id-scan/v1" or receiver_ids != [0]))
     ):
         raise ValueError("unsupported adaptiveID scan geometry")
     if run["status"] not in {"complete", "failed", "stopped", "time_limit"}:
@@ -69,23 +140,17 @@ def replay(directory, *, pilot_reader=detect_edge, id_reader=analyze_adaptid02_l
             if filename in paths:
                 raise ValueError("one science file is assigned to multiple dwells")
             paths.add(filename)
-            iq = read_leg(root, leg)
+            iq = read_leg(root, leg, receiver_ids, gain_db=run.get("gain_db"))
             flags = leg.get("quality_flags", [])
-            if label == "edge":
-                try:
-                    score = pilot_reader(
-                        iq, channel=channel, edge=run["edge"], actual_if_hz=leg["actual_if_hz"]
-                    )
-                except Exception as exc:
-                    score = {
-                        "status": "detector_error",
-                        "detected": False,
-                        "error": f"{type(exc).__name__}: {exc}",
-                    }
-            else:
-                score = id_reader(
-                    iq, channel=channel, actual_if_hz=leg["actual_if_hz"], quality_flags=flags
-                )
+            score = score_receivers(
+                iq if dual else iq[:, None, :],
+                receiver_ids,
+                leg,
+                label,
+                pilot_reader if label == "edge" else id_reader,
+                channel=channel,
+                **({"edge": run["edge"]} if label == "edge" else {}),
+            )
             row[label] = {
                 "sha256": leg["sha256"],
                 "actual_if_hz": leg["actual_if_hz"],
@@ -113,7 +178,8 @@ def replay(directory, *, pilot_reader=detect_edge, id_reader=analyze_adaptid02_l
         rows.append(row)
     complete = [r for r in rows if r["status"] == "complete"]
     result = dict(
-        schema="leo.adaptive-id-replay/v1",
+        schema="leo.adaptive-id-replay/v2" if dual else "leo.adaptive-id-replay/v1",
+        **({"receiver_ids": receiver_ids} if dual else {}),
         run_id=run["run_id"],
         source_manifest_sha256=hashlib.sha256(manifest).hexdigest(),
         pairs=rows,

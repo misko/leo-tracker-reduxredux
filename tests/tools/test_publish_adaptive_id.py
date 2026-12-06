@@ -159,6 +159,65 @@ def test_empty_failed_capture_publishes_reason_and_zero_eligible_visits(tmp_path
     assert ledger["visits"] == []
 
 
+def test_dual_receiver_publication_seals_both_readouts_and_counts_each_dwell_once(
+    tmp_path, monkeypatch
+):
+    from tools.adaptid01_report import unavailable
+
+    folder, run, replay = scan(tmp_path)
+    run.update(schema="leo.adaptive-id-scan/v2", receiver_ids=[0, 1], pairs=run["pairs"][:2])
+    raw = json.dumps(run).encode()
+    (folder / "run.json").write_bytes(raw)
+    replay.update(
+        algorithm="ADAPTID02",
+        schema="leo.adaptive-id-replay/v2",
+        source_manifest_sha256=pub.digest(raw),
+        pairs=replay["pairs"][:2],
+    )
+    template = replay["pairs"][0]["id"] | {"adaptid02": unavailable("fixture", "ADAPTID02")}
+    for i, row in enumerate(replay["pairs"]):
+        lanes = {
+            "0": template | {"number_low15": 0},
+            "1": template | {"number_low15": 0 if i == 0 else 42},
+        }
+        row["id"] = {**lanes["0"], "selected_receiver": 0, "receivers": lanes}
+        if i:
+            row["id"].update(
+                number_low15=None,
+                training_label=None,
+                status="receiver_conflict",
+                activity_state="sync_only",
+            )
+        row["edge"] = {
+            "status": "detected",
+            "receivers": {"0": {"status": "detected"}, "1": {"status": "no_detection"}},
+        }
+    monkeypatch.setattr(pub, "replay", lambda _: replay)
+    result = pub.publish(folder)
+    assert result["schema"] == "leo.adaptive-id-report/v2"
+    assert result["different_id_visits"] == 1 and result["totals"]["decoded_visits"] == 2
+    assert result["totals"]["ids"] == [0, 42]
+    assert result["totals"]["measured_frames"] == 16
+    assert result["totals"]["by_id"] == [
+        dict(id=0, visits=2, measured_frames=16),
+        dict(id=42, visits=1, measured_frames=8),
+    ]
+    assert result["totals"]["matched"] == {"eligible": 2, "decoded": 2}
+    assert result["receiver_totals"]["1"]["quiet"] == {"eligible": 2, "decoded": 2}
+    assert result["visits"][1]["id"] is None and result["visits"][1]["ids"] == [0, 42]
+    ledger = json.loads(gzip.decompress((folder / "adaptid02-evidence.json.gz").read_bytes()))
+    assert ledger["schema"] == "leo.adaptid02-evidence/v2"
+    assert ledger["visits"][1]["receivers"]["1"]["native"]["number_low15"] == 42
+    compact = json.loads((folder / "analysis.json").read_bytes())
+    assert "adaptid02" not in compact["pairs"][1]["id"]["receivers"]["0"]
+    for key in ("0", "1"):
+        assert result["visits"][0]["receivers"][key]["adaptid02"]["reason"] == "fixture"
+    assert pub.publish(folder) == result
+    del replay["pairs"][0]["edge"]["receivers"]["1"]
+    with pytest.raises(ValueError, match="missing a receiver"):
+        pub.build_report(run, replay, replay["source_manifest_sha256"])
+
+
 def test_adaptid01_evidence_compact_sealing_and_retry(tmp_path, monkeypatch):
     folder, _, replay = scan(tmp_path)
     replay["algorithm"] = "ADAPTID01"

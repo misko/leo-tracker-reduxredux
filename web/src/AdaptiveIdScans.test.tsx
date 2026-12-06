@@ -73,6 +73,22 @@ const phase = {scored_visits: 1, measured_frames: 4, fitted_slots: 10, same_fram
 const plots = ["adaptid01-bits.png", "adaptid01-phase.png"];
 const evidence = "adaptid01-evidence.json.gz";
 
+it("identifies simultaneous inputs and preserves separate ID and quality evidence for both receivers", async () => {
+  const base = detail.visits[0];
+  const run = {...detail, algorithm:"ADAPTID02", adaptid02:phase, receiver_ids:[0,1], different_id_visits:1,
+    receiver_totals:{"0":{...scan.totals,ids:[0]},"1":{...scan.totals,ids:[42]}},
+    visits:[{...base,id:null,ids:[0,42],selected_receiver:0,
+      receivers:{"0":{...base,id:0},"1":{...base,id:42,edge_state:"quiet",edge_power_dbfs:-31.25,id_quality_flags:[]}}}]};
+  mockApi({[root+"?limit=25"]:{items:[run],next_before:null},[root+"/"+run.run_id]:run});
+  render(<AdaptiveIdScans/>);
+  expect(await screen.findByText(/2R · RX0 \+ RX1/)).toBeInTheDocument();
+  const totals = screen.getByRole("table",{name:"ID recovery by receiver"});
+  expect(totals).toHaveTextContent("RX0 · physical RX1"); expect(totals).toHaveTextContent("RX1 · physical RX2");
+  expect(screen.getByText("Different receiver IDs · 0, 42")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("RX1 · ID 42"));
+  expect(screen.getByText(/Edge quiet · -31.3 dBFS/)).toBeVisible();
+});
+
 it("shows matched phase statistics, diagnostic candidates and the sealed ADAPTID01 artifacts", async () => {
   const run = {...detail, algorithm:"ADAPTID01", adaptid01:phase, artifacts: [...detail.artifacts, ...plots], downloads:[evidence],
     visits: [{...detail.visits[0], adaptid01:{status:"scored",same_frame:counts,shared_dwell:shared,coherent_candidate_low15:5190}}]};

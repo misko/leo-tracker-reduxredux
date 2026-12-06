@@ -109,3 +109,20 @@ def test_no_physical_negative_can_enter_dataset(tmp_path):
     write_run(tmp_path, state="unknown", label=0, status="abstain")
     with pytest.raises(ValueError, match="physical activity label"):
         dataset(tmp_path)
+
+
+def test_dual_export_uses_selected_edge_quality_and_preserves_lane_identity(tmp_path):
+    folder, run, pair = write_run(tmp_path)
+    run.update(schema="leo.adaptive-id-scan/v2", receiver_ids=[0, 1])
+    pair["edge"]["quality_flags"] = ["adc12_clipping"]
+    pair["pilot"].update(selected_receiver=1, quality_flags=[])
+    pair["id_evidence"].update(
+        selected_receiver=0,
+        confirmed_ids_low15=[1357],
+        receivers={"0": {"number_low15": 1357}, "1": {"number_low15": None}},
+    )
+    (folder / "run.json").write_text(json.dumps(run))
+    (row,) = dataset(tmp_path)["rows"]
+    assert row["eligible_for_decode_prediction"] and row["next_id_decoded"] == 1
+    assert row["audit"]["selected_edge_receiver"] == 1
+    assert row["audit"]["id_by_receiver"] == {"0": 1357, "1": None}

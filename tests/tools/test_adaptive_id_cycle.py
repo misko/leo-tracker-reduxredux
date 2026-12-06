@@ -48,6 +48,7 @@ def test_balanced_record_arguments(monkeypatch, tmp_path):
         "--root": str(tmp_path),
         "--host": "192.168.1.20",
         "--bank": "1-4",
+        "--receivers": "both",
         "--edge": "lower",
         "--selection": "balanced",
         "--pairs": "16",
@@ -122,11 +123,14 @@ def test_closed_archive_with_name_collision_never_discards_local_iq(tmp_path):
     assert (archive / "pair-00000-edge.ci16").read_bytes() == b"unrelated"
 
 
-def test_locally_interrupted_run_preserves_original_manifest(tmp_path):
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_locally_interrupted_run_preserves_original_manifest(tmp_path, version):
     scan = write_run(tmp_path / "state/pending")
     manifest = scan / "run.json"
     data = json.loads(manifest.read_bytes())
-    data.update(status="running", pairs=[{"status": "capturing"}])
+    data.update(
+        schema=f"leo.adaptive-id-scan/{version}", status="running", pairs=[{"status": "capturing"}]
+    )
     manifest.write_text(json.dumps(data))
     run(tmp_path, record_scan=Mock(side_effect=AssertionError), drain_only=True)
     archive = tmp_path / "bulk/leo/rooftop-minute/adaptive-id" / ID

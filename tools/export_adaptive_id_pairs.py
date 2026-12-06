@@ -22,7 +22,11 @@ def read_scan(folder):
     folder = folder.resolve()
     manifest = (folder / "run.json").read_bytes()
     run = json.loads(manifest)
-    if run["schema"] != "leo.adaptive-id-scan/v1" or run["run_id"] != folder.name:
+    replay_schema = {
+        "leo.adaptive-id-scan/v1": "leo.adaptive-id-replay/v1",
+        "leo.adaptive-id-scan/v2": "leo.adaptive-id-replay/v2",
+    }.get(run["schema"])
+    if replay_schema is None or run["run_id"] != folder.name:
         raise ValueError(f"unexpected recording identity in {folder}")
     if run["status"] not in {"complete", "failed", "stopped", "time_limit"}:
         return None
@@ -33,7 +37,7 @@ def read_scan(folder):
     if replay_file.exists():
         replay = json.loads(replay_file.read_bytes())
         if (
-            replay["schema"] != "leo.adaptive-id-replay/v1"
+            replay["schema"] != replay_schema
             or replay["source_manifest_sha256"] != digest
             or replay["run_id"] != run["run_id"]
         ):
@@ -72,7 +76,9 @@ def read_scan(folder):
             decoded = 1
         elif complete and identity.get("status") == "abstain" and state in {"sync_only", "unknown"}:
             decoded = 0
-        edge_flags = (edge_iq or {}).get("quality_flags", [])
+        dual = run["schema"] == "leo.adaptive-id-scan/v2"
+        edge_flags = (pilot if dual else edge_iq or {}).get("quality_flags", [])
+        id_flags = (identity if dual else id_iq or {}).get("quality_flags", [])
         usable_edge = (
             complete and not edge_flags and pilot.get("status") in {"detected", "no_detection"}
         )
@@ -103,7 +109,21 @@ def read_scan(folder):
                     "selection": pair.get("selection"),
                     "seed": run.get("seed"),
                     "quality_flags_edge": edge_flags,
-                    "quality_flags_id": (id_iq or {}).get("quality_flags", []),
+                    "quality_flags_id": id_flags,
+                    **(
+                        {
+                            "receiver_ids": run["receiver_ids"],
+                            "selected_edge_receiver": pilot.get("selected_receiver"),
+                            "selected_id_receiver": identity.get("selected_receiver"),
+                            "confirmed_ids_low15": identity.get("confirmed_ids_low15", []),
+                            "id_by_receiver": {
+                                lane: result.get("number_low15")
+                                for lane, result in identity.get("receivers", {}).items()
+                            },
+                        }
+                        if dual
+                        else {}
+                    ),
                     "id_dwell_ms": run["id_ms"],
                     "edge_iq": iq_reference(folder, edge_iq),
                     "id_iq": iq_reference(folder, id_iq),

@@ -6,6 +6,10 @@ AdaptiveID chooses a Starlink channel, records its edge pilot, and then records 
 
 `leo-adaptive-id-capture.timer` starts a balanced **16-pair** scan on channels 1–4, with lower-edge visits, manual **32 dB** gain, and a 120-second acquisition budget. Each complete scan visits every channel four times. The timer waits 60 seconds after replay, PNG publication and verified archival finish before starting another scan. The one-second, satellite-ID-only and XYZ capture timers are disabled.
 
+The two-receiver schedule passes `--receivers both` and requires the physical v0.65 2R2T image. Both RX inputs share the LO and capture each edge and ID dwell simultaneously at 10 MS/s per receiver with 8 MHz RF bandwidth. The v2 capture manifest records `receiver_ids: [0,1]` and each time sample occupies eight bytes, ordered I0, Q0, I1, Q1 as little-endian signed 16-bit values. A 120 ms edge has 9.6 MB of science IQ and a 240 ms ID dwell has 19.2 MB. Hardware counters count simultaneous sample times. Paired native metadata verifies both lanes and their fixed gains, continuity and the endpoint witness. Older v1 recordings contain one complex receiver and can still be replayed.
+
+The edge detector and ADAPTID02 run independently on each receiver. The web UI lists each lane’s edge decision, clock and accepted low-15 word. Matching words from the two lanes count as one visit. When the two lanes independently accept different words, both appear with their receiver labels and the joint word is left unresolved. Aggregate measured-frame totals use one representative lane per dwell. Per-lane measurements remain available in the report and evidence download.
+
 IQ is staged under `/var/lib/leo-adaptive-id`. Each published directory under `/srv/bulk/leo/rooftop-minute/adaptive-id` contains the science and witness IQ, native metadata, capture manifest, independent replay, frame ledger in `report.json` and scan plots. Versioned releases also publish held-out bit evidence and phase diagnostics. This keeps bulk write latency outside the interval between visits. The first direct-to-bulk trial completed only two pairs within its 120-second budget and saw an ADC rail contact at 40 dB. A local 32 dB trial completed 24 pairs with six per channel.
 
 Open [AdaptiveID scans](http://gauss:8090/?view=adaptive-id-scans) for the per-channel conditional ID values, matched/quiet yield denominators, measured frame starts and UTC-derived visit times. The timeline shows the two sequential dwells. The yield figure includes the number of eligible visits in each group. An ID read combines frames within one dwell. A measured frame carries its own sample counter, and the fitted clock can also contain unmeasured slots.
@@ -74,7 +78,7 @@ For an authorized manual collection, this invocation uses the station account an
 ```bash
 sudo -u leo env PYTHONPATH="$PWD/src:$PWD" LD_LIBRARY_PATH=/opt/leo-xyz/runtime/venv/lib \
   OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /opt/leo-xyz/runtime/venv/bin/python \
-  -m tools.record_adaptive_id capture --selection balanced --bank 1-4 --edge lower --pairs 8 --seconds 60
+  -m tools.record_adaptive_id capture --receivers both --selection balanced --bank 1-4 --edge lower --pairs 8 --seconds 60
 ```
 
 To replay, set `run_dir` to the printed directory under `/srv/bulk/leo/rooftop-minute/adaptive-id`. This writes `analysis.json` alongside `run.json` and the counter-tagged IQ. A partial pair is counted separately.

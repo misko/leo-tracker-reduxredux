@@ -1,4 +1,4 @@
-"""Run a bounded adaptive edge/ID scan on a single physical RX0 at 10 MS/s."""
+"""Run a bounded adaptive edge/ID scan on one or both physical receivers at 10 MS/s."""
 
 from __future__ import annotations
 
@@ -19,8 +19,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 
-import numpy as np
-
 from leo.acquisition.adaptive_id import (
     BANKS,
     BLOCK_BYTES,
@@ -30,7 +28,12 @@ from leo.acquisition.adaptive_id import (
     frequencies,
     open_receiver,
 )
-from leo.acquisition.ppu_quality import signed12_ci16_quality
+from leo.scanner.adaptive_id_receivers import (
+    DUAL_IQ_LAYOUT,
+    dwell_quality,
+    science_samples,
+    score_receivers,
+)
 from tools.run_satellite_id_scan import RADIO_LOCK, lock, write_json
 
 DEFAULT_ROOT = Path("/srv/bulk/leo/rooftop-minute/adaptive-id")
@@ -90,7 +93,19 @@ class PairScheduler:
             self.last_detection[channel] = observed_s
 
 
-def plan(*, bank, edge, pairs, seconds, edge_ms, id_ms, gain_db, seed, selection="id-weighted"):
+def plan(
+    *,
+    bank,
+    edge,
+    pairs,
+    seconds,
+    edge_ms,
+    id_ms,
+    gain_db,
+    seed,
+    selection="id-weighted",
+    receiver_ids=(0,),
+):
     policies = {
         "id-weighted": "id-confirmed-weighted-pairs-v1",
         "balanced": "balanced-permuted-pairs-v1",
@@ -107,14 +122,21 @@ def plan(*, bank, edge, pairs, seconds, edge_ms, id_ms, gain_db, seed, selection
         raise ValueError("time limit cannot fit one full edge/ID pair with guards and witnesses")
     if not math.isfinite(gain_db) or not 0 <= gain_db <= 73:
         raise ValueError("gain outside the AD9361 manual range")
+    receiver_ids = list(receiver_ids)
+    if receiver_ids not in ([0], [0, 1]):
+        raise ValueError("adaptiveID supports RX0 or simultaneous RX0 and RX1")
+    dual = len(receiver_ids) == 2
+    if dual and (int(gain_db) != gain_db or gain_db > 62):
+        raise ValueError("paired HOLD gain must be an integer from 0 to 62 dB")
     return {
-        "schema": "leo.adaptive-id-scan/v1",
+        "schema": "leo.adaptive-id-scan/v2" if dual else "leo.adaptive-id-scan/v1",
         "bank": bank,
         "edge": edge,
         "targets": frequencies(bank, edge),
         "sample_rate_hz": RATE,
         "rf_bandwidth_hz": WIDTH,
-        "receiver_ids": [0],
+        "receiver_ids": receiver_ids,
+        **({"iq_layout": DUAL_IQ_LAYOUT} if dual else {}),
         "gain_mode": "manual",
         "gain_db": gain_db,
         "edge_ms": edge_ms,
@@ -132,14 +154,17 @@ def plan(*, bank, edge, pairs, seconds, edge_ms, id_ms, gain_db, seed, selection
     }
 
 
-def save_dwell(folder, index, role, dwell):
+def save_dwell(folder, index, role, dwell, receiver_ids):
     name = f"pair-{index:05d}-{role}"
     record = dict(dwell.receipt)
-    flags, quality = signed12_ci16_quality(np.frombuffer(dwell.iq, dtype="<i2").reshape(-1, 1, 2))
-    record.update(quality, quality_flags=list(flags))
+    samples = science_samples(dwell.iq, record["sample_count"], receiver_ids)
+    if len(receiver_ids) == 2 and record.get("receiver_ids") != list(receiver_ids):
+        raise ValueError("dual dwell lacks the requested physical receiver geometry")
+    record.update(dwell_quality(samples, receiver_ids))
+    metadata_suffix = ".sgm1" if len(receiver_ids) == 2 else ".spc1"
     for payload, suffix, key, hash_key in (
         (dwell.iq, ".ci16", "file", "sha256"),
-        (dwell.metadata, ".spc1", "metadata_file", "metadata_sha256"),
+        (dwell.metadata, metadata_suffix, "metadata_file", "metadata_sha256"),
         (dwell.witness, "-witness.ci16", "witness_file", "witness_sha256"),
     ):
         path = folder / (name + suffix)
@@ -160,6 +185,8 @@ def capture_pairs(
     manifest = folder / "run.json"
     write_json(manifest, run)
     scheduler = PairScheduler(config["targets"], config["seed"], config["selection_mode"])
+    receiver_ids = config["receiver_ids"]
+    rx_count = len(receiver_ids)
     deadline = monotonic() + config["seconds"]
     receiver = None
     try:
@@ -171,7 +198,7 @@ def capture_pairs(
                 if stop.is_set() or monotonic() + minimum_s > deadline:
                     break
                 pair_bytes = (config["edge_ms"] + config["id_ms"] + 2 * BLOCK_MS) * RATE // 1000 * 4
-                if shutil.disk_usage(folder).free < pair_bytes + 2 * BLOCK_BYTES:
+                if shutil.disk_usage(folder).free < (pair_bytes + 2 * BLOCK_BYTES) * rx_count:
                     raise RuntimeError("insufficient space to seal the next pair")
                 channel, selection = scheduler.select(index, monotonic())
                 f = config["targets"][channel]
@@ -195,10 +222,12 @@ def capture_pairs(
                     observed_s = monotonic()
                 finally:
                     # Also retain a verified edge when its ID acquisition fails.
-                    row["edge"] = save_dwell(folder, index, "edge", edge)
-                row["id"] = save_dwell(folder, index, "id", identity)
+                    row["edge"] = save_dwell(folder, index, "edge", edge, receiver_ids)
+                row["id"] = save_dwell(folder, index, "id", identity, receiver_ids)
                 gap = identity.receipt["first_sample_counter"] - edge.receipt["end_sample_counter"]
-                minimum_gap = len(edge.witness) // 4 + identity.receipt["guard_samples"]
+                minimum_gap = (
+                    len(edge.witness) // (4 * rx_count) + identity.receipt["guard_samples"]
+                )
                 if gap < minimum_gap or identity.receipt["stream_id"] == edge.receipt["stream_id"]:
                     raise ValueError(
                         "pair counters must span the edge witness and ID guard on distinct streams"
@@ -209,20 +238,14 @@ def capture_pairs(
                     observed_monotonic_s=observed_s,
                 )
                 write_json(manifest, run)
-                try:
-                    evidence = id_reader(
-                        np.frombuffer(identity.iq, dtype="<i2").reshape(-1, 2),
-                        channel=channel,
-                        actual_if_hz=identity.receipt["actual_if_hz"],
-                        quality_flags=row["id"]["quality_flags"],
-                    )
-                except Exception as exc:
-                    evidence = {
-                        "status": "error",
-                        "activity_state": "error",
-                        "training_label": None,
-                        "error": str(exc),
-                    }
+                evidence = score_receivers(
+                    science_samples(identity.iq, row["id"]["sample_count"], receiver_ids),
+                    receiver_ids,
+                    row["id"],
+                    "id",
+                    id_reader,
+                    channel=channel,
+                )
                 row.update(
                     id_evidence=evidence,
                     activity_state=evidence["activity_state"],
@@ -231,20 +254,16 @@ def capture_pairs(
                 )
                 scheduler.feedback(channel, evidence, observed_s)
                 write_json(manifest, run)
-                try:
-                    result = detect_edge(
-                        np.frombuffer(edge.iq, dtype="<i2").reshape(-1, 2),
-                        channel=channel,
-                        edge=config["edge"],
-                        actual_if_hz=edge.receipt["actual_if_hz"],
-                    )
-                except Exception as exc:
-                    result = {
-                        "status": "detector_error",
-                        "detected": False,
-                        "error": f"{type(exc).__name__}: {exc}",
-                    }
-                row["pilot"] = result | {"quality_flags": row["edge"]["quality_flags"]}
+                result = score_receivers(
+                    science_samples(edge.iq, row["edge"]["sample_count"], receiver_ids),
+                    receiver_ids,
+                    row["edge"],
+                    "edge",
+                    detect_edge,
+                    channel=channel,
+                    edge=config["edge"],
+                )
+                row["pilot"] = {"quality_flags": row["edge"]["quality_flags"], **result}
                 write_json(manifest, run)
         if stop.is_set():
             run["status"] = "stopped"
@@ -273,6 +292,12 @@ def main(argv=None):
     parser.add_argument("--edge-ms", type=int, default=120)
     parser.add_argument("--id-ms", type=int, default=240)
     parser.add_argument("--gain-db", type=float, default=40)
+    parser.add_argument(
+        "--receivers",
+        choices=("rx0", "both"),
+        default="rx0",
+        help="Acquire the selected physical receiver(s) simultaneously on each tuning.",
+    )
     parser.add_argument("--seed", type=int)
     parser.add_argument(
         "--selection",
@@ -300,6 +325,7 @@ def main(argv=None):
             id_ms=args.id_ms,
             gain_db=args.gain_db,
             selection=args.selection,
+            receiver_ids=(0, 1) if args.receivers == "both" else (0,),
             seed=args.seed if args.seed is not None else secrets.randbits(63),
         )
     except ValueError as exc:
@@ -327,7 +353,9 @@ def main(argv=None):
     def backend():
         with (
             lock(RADIO_LOCK, wait=False),
-            open_receiver(args.host, serial, args.gain_db, baseline) as rx,
+            open_receiver(
+                args.host, serial, args.gain_db, baseline, receiver_ids=tuple(cfg["receiver_ids"])
+            ) as rx,
         ):
             yield rx
 

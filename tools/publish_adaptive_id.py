@@ -18,6 +18,7 @@ from tools.analyze_adaptive_id import replay
 
 ARTIFACTS = ("timeline.png", "yield.png")
 SCHEMA = "leo.adaptive-id-report/v1"
+DUAL_SCHEMA = "leo.adaptive-id-report/v2"
 TERMINAL = {"complete", "stopped", "failed", "time_limit"}
 
 
@@ -30,7 +31,7 @@ def arm_time(receipt):
     return datetime.fromtimestamp(ns / 1e9, UTC).isoformat() if ns is not None else None
 
 
-def visit(raw, measured, rate):
+def single_visit(raw, measured, rate):
     if any(raw[key] != measured[key] for key in ("channel", "pair_index", "status")):
         raise ValueError("replay and capture pair differ")
     edge, identity = measured["edge"], measured["id"]
@@ -97,23 +98,61 @@ def visit(raw, measured, rate):
     )
 
 
+def visit(raw, measured, rate, *, dual=False):
+    row = single_visit(raw, measured, rate)
+    if not dual:
+        return row
+    receivers = {}
+    for leg in ("edge", "id"):
+        if raw.get(leg) and set(measured[leg].get("receivers", {})) != {"0", "1"}:
+            raise ValueError(f"dual receiver {leg} evidence missing a receiver")
+    for rx in ("0", "1"):
+        sides = {
+            leg: measured[leg]["receivers"][rx] if raw.get(leg) else measured[leg]
+            for leg in ("edge", "id")
+        }
+        lane = single_visit(raw, measured | sides, rate)
+        lane.update(
+            edge_quality_flags=sides["edge"].get("quality_flags", []),
+            id_quality_flags=sides["id"].get("quality_flags", []),
+            edge_power_dbfs=sides["edge"].get("power_dbfs_ci16"),
+        )
+        receivers[rx] = lane
+    numbers = sorted({lane["id"] for lane in receivers.values() if lane["id"] is not None})
+    if row["id"] is not None and numbers != [row["id"]]:
+        raise ValueError("aggregate ID differs from receiver decisions")
+    if numbers and raw["status"] == "complete" and row["edge_state"] != "unusable":
+        row["eligible"] = True
+    row.update(
+        receivers=receivers, ids=numbers, selected_receiver=measured["id"].get("selected_receiver")
+    )
+    return row
+
+
 def summarize(visits):
     counts = {k: {"decoded": 0, "eligible": 0} for k in ("matched", "quiet")}
     ids = {}
     for row in visits:
-        number = row["id"]
-        if number is not None:
+        numbers = (
+            row.get("ids", [])
+            if "receivers" in row
+            else ([row["id"]] if row["id"] is not None else [])
+        )
+        for number in numbers:
             item = ids.setdefault(number, dict(id=number, visits=0, measured_frames=0))
             item["visits"] += 1
-            item["measured_frames"] += row["measured_frames"]
+            lanes = row.get("receivers", {"0": row}).values()
+            item["measured_frames"] += max(
+                lane["measured_frames"] for lane in lanes if lane["id"] == number
+            )
         if row["eligible"]:
             group = counts[row["edge_state"]]
             group["eligible"] += 1
-            group["decoded"] += int(number is not None)
+            group["decoded"] += int(bool(numbers))
     return dict(
         pairs=len(visits),
         complete_pairs=sum(r["status"] == "complete" for r in visits),
-        decoded_visits=sum(r["id"] is not None for r in visits),
+        decoded_visits=sum(bool(r["ids"]) if "ids" in r else r["id"] is not None for r in visits),
         ids=sorted(ids),
         by_id=[ids[k] for k in sorted(ids)],
         measured_frames=sum(r["measured_frames"] for r in visits),
@@ -124,14 +163,16 @@ def summarize(visits):
 
 
 def build_report(run, analysis, manifest_hash):
+    dual = run["schema"] == "leo.adaptive-id-scan/v2"
     if (
-        analysis["schema"] != "leo.adaptive-id-replay/v1"
+        analysis["schema"] != ("leo.adaptive-id-replay/v2" if dual else "leo.adaptive-id-replay/v1")
+        or (dual and run.get("receiver_ids") != [0, 1])
         or analysis["run_id"] != run["run_id"]
         or analysis["source_manifest_sha256"] != manifest_hash
     ):
         raise ValueError("replay does not belong to the terminal scan")
     visits = [
-        visit(raw, scored, run["sample_rate_hz"])
+        visit(raw, scored, run["sample_rate_hz"], dual=dual)
         for raw, scored in zip(run["pairs"], analysis["pairs"], strict=True)
     ]
     targets = sorted(int(k) for k in run["targets"])
@@ -150,8 +191,8 @@ def build_report(run, analysis, manifest_hash):
         "id_ms",
         "gain_db",
     )
-    return dict(
-        schema=SCHEMA,
+    report = dict(
+        schema=DUAL_SCHEMA if dual else SCHEMA,
         started_at=start.isoformat(),
         source_manifest_sha256=manifest_hash,
         **{k: run[k] for k in keys},
@@ -164,6 +205,15 @@ def build_report(run, analysis, manifest_hash):
         visits=visits,
         artifacts=list(ARTIFACTS),
     )
+    if dual:
+        report.update(
+            receiver_ids=[0, 1],
+            receiver_totals={
+                rx: summarize([v["receivers"][rx] for v in visits]) for rx in ("0", "1")
+            },
+            different_id_visits=sum(len(v["ids"]) > 1 for v in visits),
+        )
+    return report
 
 
 EDGE = {
@@ -190,23 +240,32 @@ def timeline(report):
             timestamp = row[f"{leg}_at"]
             if timestamp is None:
                 continue
-            key = row[f"{leg}_state"]
-            _, color, marker = colors.get(key, colors.get("other"))
             x = (datetime.fromisoformat(timestamp) - t0).total_seconds()
-            ch = row["channel"]
-            ax.scatter(x, ch, s=40, c=color, marker=marker, zorder=3)
-            if leg == "id" and row["id"] is not None and report["totals"]["decoded_visits"] <= 16:
-                ax.annotate(
-                    str(row["id"]),
-                    (x, ch),
-                    xytext=(3, 5),
-                    textcoords="offset points",
-                    color=color,
-                    fontsize=8,
-                )
+            for rx, lane in row.get("receivers", {"0": row}).items():
+                key = lane[f"{leg}_state"]
+                _, color, marker = colors.get(key, colors.get("other"))
+                ch = row["channel"]
+                if "receivers" in row:
+                    ch += (-0.14, 0.14)[int(rx)]
+                ax.scatter(x, ch, s=40, c=color, marker=marker, zorder=3)
+                if (
+                    leg == "id"
+                    and lane["id"] is not None
+                    and report["totals"]["decoded_visits"] <= 16
+                ):
+                    ax.annotate(
+                        str(lane["id"]),
+                        (x, ch),
+                        xytext=(3, 3),
+                        textcoords="offset points",
+                        color=color,
+                        fontsize=8,
+                    )
         ax.set_yticks(channels)
         ax.set_ylim(channels[0] - 0.7, channels[-1] + 0.9)
-        ax.set_ylabel("Channel")
+        ax.set_ylabel(
+            "Channel\nLower row RX0 · upper RX1" if "receiver_ids" in report else "Channel"
+        )
         ax.grid(axis="y", alpha=0.2)
         ax.legend(
             handles=[
@@ -228,20 +287,25 @@ def timeline(report):
         [i + 1 for i in indices], [f"{i + 1}  ·  Ch {rows[i]['channel']}" for i in indices]
     )
     for i, row in enumerate(rows, 1):
-        if row["frames"]:
-            times = [frame["offset_ms"] for frame in row["frames"]]
+        for rx, lane in row.get("receivers", {"0": row}).items():
+            times = [frame["offset_ms"] for frame in lane["frames"]]
+            y = i + ((-0.15, 0.15)[int(rx)] if "receivers" in row else 0)
             bottom.scatter(
                 times,
-                [i] * len(times),
+                [y] * len(times),
                 marker="|",
                 s=35,
-                color="#006a52" if row["id"] is not None else "#25669e",
+                color="#006a52" if lane["id"] is not None else "#25669e",
             )
     if not report["totals"]["measured_frames"]:
         bottom.text(0.5, 0.5, "No measured frame starts", ha="center", transform=bottom.transAxes)
     bottom.set_title("Measured frame starts inside each ID dwell", fontsize=11, loc="left")
     bottom.set_xlabel("Time from first ID science sample (ms)")
-    bottom.set_ylabel("Visit · channel")
+    bottom.set_ylabel(
+        "Visit · channel\nUpper row RX0 · lower RX1"
+        if "receiver_ids" in report
+        else "Visit · channel"
+    )
     fig.suptitle(f"Edge and ID timing  ·  {report['started_at'][:19].replace('T', ' ')} UTC")
     return fig
 
@@ -292,7 +356,7 @@ def publish(directory):
     run = json.loads(manifest)
     if (
         run["status"] not in TERMINAL
-        or run["schema"] != "leo.adaptive-id-scan/v1"
+        or run["schema"] not in {"leo.adaptive-id-scan/v1", "leo.adaptive-id-scan/v2"}
         or run["run_id"] != directory.name
     ):
         raise ValueError("a terminal adaptiveID scan with matching identity is required")
@@ -300,7 +364,8 @@ def publish(directory):
     path = directory / "report.json"
     if path.exists():
         report = json.loads(path.read_bytes())
-        if report["schema"] != SCHEMA or report["source_manifest_sha256"] != source:
+        expected = DUAL_SCHEMA if run["schema"].endswith("/v2") else SCHEMA
+        if report["schema"] != expected or report["source_manifest_sha256"] != source:
             raise ValueError("published report differs from capture")
         names = list(ARTIFACTS)
         if "algorithm" in report:

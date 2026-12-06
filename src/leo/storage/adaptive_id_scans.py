@@ -48,7 +48,10 @@ class AdaptiveIdScanStore:
 
     def detail(self, run_id: str) -> dict:
         report = json.loads(self._file(run_id, "report.json").read_bytes())
-        if report["schema"] != "leo.adaptive-id-report/v1" or report["run_id"] != run_id:
+        if (
+            report["schema"] not in {"leo.adaptive-id-report/v1", "leo.adaptive-id-report/v2"}
+            or report["run_id"] != run_id
+        ):
             raise ValueError("adaptiveID report identity mismatch")
         return report
 
@@ -76,6 +79,8 @@ class AdaptiveIdScanStore:
             summary = {name: report[name] for name in SUMMARY_KEYS}
             if "algorithm" in report:
                 summary["algorithm"] = report["algorithm"]
+            if "receiver_ids" in report:
+                summary["receiver_ids"] = report["receiver_ids"]
             items.append(summary)
         return {"items": items, "next_before": None}
 

@@ -23,7 +23,7 @@ interface Totals {
 interface Scan {
   run_id: string; started_at: string; status: string; bank: string; edge: string; selection_mode: string;
   sample_rate_hz: number; rf_bandwidth_hz: number; edge_ms: number; id_ms: number; gain_db: number; totals: Totals;
-  algorithm?: string;
+  algorithm?: string; receiver_ids?: number[];
 }
 interface History { items: Scan[]; next_before: string | null }
 interface Channel extends Totals { channel: number; by_id: { id: number; visits: number; measured_frames: number }[] }
@@ -60,10 +60,13 @@ interface Visit {
   gap_ms: number | null; edge_if_hz: number | null; id_if_hz: number | null; status: string;
   id_reason?: string | null; edge_reason?: string | null;
   adaptid01?: VisitPhase; adaptid02?: VisitPhase;
+  ids?: number[]; selected_receiver?: number | null; receivers?: Record<string, Visit>;
+  edge_power_dbfs?: number | null; edge_quality_flags?: string[]; id_quality_flags?: string[];
 }
 interface Report extends Scan {
   channels: Channel[]; visits: Visit[]; artifacts: string[]; error?: string | null;
   adaptid01?: PhaseSummary; adaptid02?: PhaseSummary; downloads?: string[];
+  receiver_totals?: Record<string, Totals>; different_id_visits?: number;
 }
 const captions: Record<string, string> = {
   "timeline.png": "Edge and ID observations by channel and time",
@@ -109,7 +112,7 @@ function PhaseDiagnostics({report}: {report: Report}) {
   const download = algorithm.toLowerCase() + "-evidence.json.gz";
   return <section aria-labelledby="aid-phase-heading">
     <h3 id="aid-phase-heading">{algorithm} bit recovery</h3>
-    <p>{phase.scored_visits} scored {phase.scored_visits === 1 ? "dwell" : "dwells"} · {phase.measured_frames.toLocaleString()} measured starts · {phase.fitted_slots.toLocaleString()} total clock slots</p>
+    <p>{phase.scored_visits} scored {phase.scored_visits === 1 ? "dwell" : "dwells"} · {phase.measured_frames.toLocaleString()} measured starts · {phase.fitted_slots.toLocaleString()} total clock slots{report.receiver_totals && " · one selected receiver per dwell"}</p>
     {report.adaptid02 && <p>Each frame is held out once in four random folds across its dwell. The ID reader fits the other three folds with equal and preamble weights, then checks the predicted bits and reserved markers on the held frames.</p>}
     {phase.scored_visits > 0 ? <>
       <p>Four reserved markers have known signs. ID agreement counts individual bit signs matching a word fitted on the other three random folds. Counts pool the scored visits.</p>
@@ -207,11 +210,36 @@ function MeasuredFrames({visit}: {visit: Visit}) {
       <tbody>{visit.frames.map(f => <tr key={f.epoch}><td>{f.epoch}</td><td>{f.offset_ms.toFixed(3)}</td><td>{f.sample_counter}</td></tr>)}</tbody>
     </table></details>;
 }
+function ReceiverTotals({report}: {report: Report}) {
+  if (!report.receiver_totals) return null;
+  return <section aria-labelledby="aid-receivers"><h3 id="aid-receivers">Receiver results</h3>
+    <p>Both receivers sampled each dwell simultaneously. The scan counts each visit once and takes frame counts from its selected receiver.
+      {" "}{report.different_id_visits ?? 0} visits had different accepted IDs on the two receivers.</p>
+    <div className="aid-scroll"><table aria-label="ID recovery by receiver">
+      <thead><tr><th>Receiver</th><th>Decoded visits</th><th>Low-15 IDs</th><th>After matched edge</th><th>After quiet edge</th><th>Measured starts</th></tr></thead>
+      <tbody>{Object.entries(report.receiver_totals).map(([rx,r]) => <tr key={rx}><th scope="row">RX{rx} · physical RX{Number(rx)+1}</th>
+        <td>{r.decoded_visits} / {r.pairs}</td><td>{r.ids.join(", ") || "None"}</td><td>{yieldText(r.matched)}</td>
+        <td>{yieldText(r.quiet)}</td><td>{r.measured_frames}</td></tr>)}</tbody>
+    </table></div>
+  </section>;
+}
+function ReceiverVisits({visit}: {visit: Visit}) {
+  if (!visit.receivers) return <VisitPhaseDetail visit={visit}/>;
+  return <>{Object.entries(visit.receivers).map(([rx,lane]) => <details key={rx}>
+    <summary>RX{rx} · {lane.id == null ? states[lane.id_state] ?? lane.id_state : `ID ${lane.id}`}</summary>
+    <p>Edge {lane.edge_state}{lane.edge_power_dbfs != null && ` · ${lane.edge_power_dbfs.toFixed(1)} dBFS`}
+      {lane.edge_quality_flags?.length ? ` · ${lane.edge_quality_flags.join(", ")}` : ""}
+      {lane.edge_reason && !lane.edge_quality_flags?.length && ` · ${lane.edge_reason}`}</p>
+    <p>ID quality flags · {lane.id_quality_flags?.join(", ") || (lane.id_at ? "None" : "No recording")}
+      {lane.id_reason && ` · ${lane.id_reason}`}</p>
+    <p>Clock slots · {lane.clock_epochs}</p><MeasuredFrames visit={lane}/><VisitPhaseDetail visit={lane}/>
+  </details>)}</>;
+}
 function ScanDetail({report}: {report: Report}) {
   const totals = report.totals;
   return <article aria-labelledby="adaptive-id-detail">
     <h2 id="adaptive-id-detail"><time dateTime={report.started_at}>{stamp(report.started_at, true)}</time></h2>
-    <p>Channels {report.bank} · {report.edge} edge · {report.selection_mode} · {report.status} · {report.sample_rate_hz / 1e6} MS/s · {report.rf_bandwidth_hz / 1e6} MHz RF bandwidth · {report.gain_db} dB gain · {report.edge_ms} ms edge / {report.id_ms} ms ID</p>
+    <p>Channels {report.bank} · {report.edge} edge · {report.selection_mode} · {report.status} · {report.receiver_ids?.length === 2 ? "2R · RX0 + RX1" : "1R · RX0"} · {report.sample_rate_hz / 1e6} MS/s per receiver · {report.rf_bandwidth_hz / 1e6} MHz RF bandwidth · {report.gain_db} dB gain · {report.edge_ms} ms edge / {report.id_ms} ms ID</p>
     {report.error && <p role="alert">{report.error}</p>}
     <dl className="aid-metrics">
       <div><dt>Complete pairs</dt><dd>{totals.complete_pairs} / {totals.pairs}</dd></div>
@@ -220,6 +248,7 @@ function ScanDetail({report}: {report: Report}) {
       <div><dt>Recovered low-15 IDs</dt><dd>{totals.ids.join(", ") || "None"}</dd></div>
     </dl>
     <ChannelTable report={report}/>
+    <ReceiverTotals report={report}/>
     <PhaseDiagnostics report={report}/>
     {report.artifacts.length > 0 && <section className="aid-figures" aria-label="Scan diagnostics">
       {report.artifacts.filter(name => Object.hasOwn(captions, name)).map(name => {
@@ -237,8 +266,8 @@ function ScanDetail({report}: {report: Report}) {
           <td>{v.channel}</td><td>{stamp(v.edge_at)}{v.edge_if_hz != null && <small>{(v.edge_if_hz / 1e6).toFixed(4)} MHz IF</small>}</td>
           <td>{v.edge_state}{v.edge_reason && <small>{v.edge_reason}</small>}</td><td>{v.gap_ms?.toFixed(1) ?? "—"}</td>
           <td>{stamp(v.id_at)}{v.id_if_hz != null && <small>{(v.id_if_hz / 1e6).toFixed(4)} MHz IF</small>}</td>
-          <td>{v.id == null ? states[v.id_state] ?? v.id_state : `ID ${v.id}`}{v.id_reason && <small>{v.id_reason}</small>}{v.status !== "complete" && <small>{v.status}</small>}</td>
-          <td><MeasuredFrames visit={v}/></td><td>{v.clock_epochs}</td>{(report.adaptid01 || report.adaptid02) && <td><VisitPhaseDetail visit={v}/></td>}</tr>)}</tbody>
+          <td>{v.ids && v.ids.length > 1 ? `Different receiver IDs · ${v.ids.join(", ")}` : v.id == null ? states[v.id_state] ?? v.id_state : `ID ${v.id}`}{v.id_reason && <small>{v.id_reason}</small>}{v.status !== "complete" && <small>{v.status}</small>}</td>
+          <td><MeasuredFrames visit={v}/>{v.selected_receiver != null && <small>RX{v.selected_receiver}</small>}</td><td>{v.clock_epochs}</td>{(report.adaptid01 || report.adaptid02) && <td><ReceiverVisits visit={v}/></td>}</tr>)}</tbody>
       </table></div>
     </section>
   </article>;

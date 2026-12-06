@@ -32,12 +32,32 @@ def unavailable(reason, algorithm="ADAPTID01"):
     )
 
 
+def dwell_evidence(identity, recorded, algorithm):
+    key = algorithm.lower()
+    evidence = identity.get(key)
+    if evidence is None:
+        if recorded and identity.get("status") == "error":
+            evidence = unavailable(
+                identity.get("error") or identity.get("reason") or "ID decoder error", algorithm
+            ) | {"status": "error"}
+        elif recorded:
+            raise ValueError(f"completed ID replay lacks {algorithm} evidence")
+        else:
+            evidence = unavailable("ID dwell unavailable", algorithm)
+    if evidence["algorithm"] != algorithm or evidence["schema"] != f"leo.{key}-dwell/v1":
+        raise ValueError(f"unrecognized {algorithm} dwell")
+    native = {k: v for k, v in identity.items() if k not in (key, "receivers")}
+    return dict(native=native, evidence=evidence)
+
+
 def prepare_evidence(directory, analysis, run):
     """Seal the full evidence before the compact replay. Resume from either state."""
     algorithm = analysis.get("algorithm")
     if algorithm is None:
         return None, analysis
     filename, _ = artifact_names(algorithm)
+    dual = run.get("schema") == "leo.adaptive-id-scan/v2"
+    schema = f"leo.{algorithm.lower()}-evidence/v{2 if dual else 1}"
     key = algorithm.lower()
     receipt_key = f"{key}_evidence_sha256"
     if analysis.get("run_id") != run["run_id"]:
@@ -55,7 +75,7 @@ def prepare_evidence(directory, analysis, run):
             evidence["source_manifest_sha256"],
         ) != (
             algorithm,
-            f"leo.{key}-evidence/v1",
+            schema,
             run["run_id"],
             analysis["source_manifest_sha256"],
         ):
@@ -65,40 +85,46 @@ def prepare_evidence(directory, analysis, run):
     visits, compact_pairs = [], []
     for raw, row in zip(run["pairs"], analysis["pairs"], strict=True):
         identity = row["id"]
-        evidence = identity.get(key)
-        if evidence is None:
-            if "id" in raw and raw["id"] is not None:
-                raise ValueError(f"completed ID replay lacks {algorithm} evidence")
-            evidence = unavailable("ID dwell unavailable", algorithm)
-        if evidence["algorithm"] != algorithm or evidence["schema"] != f"leo.{key}-dwell/v1":
-            raise ValueError(f"unrecognized {algorithm} dwell")
-        native = {k: v for k, v in identity.items() if k != key}
         # The exact integer sample origin and the slot offset reproduce each native
         # sample time without converting the hardware counter to a floating number.
         leg = raw.get("id") or {}
-        visits.append(
-            dict(
-                pair_index=row["pair_index"],
-                channel=row["channel"],
-                status=row["status"],
-                edge=row["edge"],
-                edge_end_to_id_start_ms=row.get("edge_end_to_id_start_ms"),
-                id_arm_utc_ns=str(leg["arm_utc_ns"]) if leg.get("arm_utc_ns") is not None else None,
-                first_sample_counter=str(leg["first_sample_counter"])
-                if "first_sample_counter" in leg
-                else None,
-                exclusive_end_sample_counter=str(leg["end_sample_counter"])
-                if "end_sample_counter" in leg
-                else None,
-                native=native,
-                evidence=evidence,
-            )
+        item = dict(
+            pair_index=row["pair_index"],
+            channel=row["channel"],
+            status=row["status"],
+            edge=row["edge"],
+            edge_end_to_id_start_ms=row.get("edge_end_to_id_start_ms"),
+            id_arm_utc_ns=str(leg["arm_utc_ns"]) if leg.get("arm_utc_ns") is not None else None,
+            first_sample_counter=str(leg["first_sample_counter"])
+            if "first_sample_counter" in leg
+            else None,
+            exclusive_end_sample_counter=str(leg["end_sample_counter"])
+            if "end_sample_counter" in leg
+            else None,
         )
-        compact_pairs.append(
-            {**row, "id": {k: v for k, v in native.items() if k != "frame_holdout"}}
-        )
+        compact = {
+            k: v for k, v in identity.items() if k not in (key, "frame_holdout", "receivers")
+        }
+        if dual:
+            lanes = identity.get("receivers", {})
+            if leg and set(lanes) != {"0", "1"}:
+                raise ValueError("dual ID evidence requires both receiver readouts")
+            item["receivers"] = {
+                rx: dwell_evidence(lanes.get(rx, identity), bool(leg), algorithm)
+                for rx in ("0", "1")
+            }
+            item["selected_receiver"] = identity.get("selected_receiver")
+            if lanes:
+                compact["receivers"] = {
+                    rx: {k: v for k, v in data["native"].items() if k != "frame_holdout"}
+                    for rx, data in item["receivers"].items()
+                }
+        else:
+            item.update(dwell_evidence(identity, bool(leg), algorithm))
+        visits.append(item)
+        compact_pairs.append(row | {"id": compact})
     document = dict(
-        schema=f"leo.{key}-evidence/v1",
+        schema=schema,
         algorithm=algorithm,
         run_id=run["run_id"],
         source_manifest_sha256=analysis["source_manifest_sha256"],
@@ -175,9 +201,17 @@ def add_summaries(report, evidence):
     for row, visit in zip(report["visits"], evidence["visits"], strict=True):
         if (row["pair_index"], row["channel"]) != (visit["pair_index"], visit["channel"]):
             raise ValueError(f"{algorithm} evidence differs from report visits")
-        row[key] = visit_summary(visit["evidence"])
-        if "frame_holdout" in visit["native"]:
-            row[key]["frame_holdout"] = holdout_summary(visit["native"])
+        if "receivers" in visit:
+            for rx, data in visit["receivers"].items():
+                row["receivers"][rx][key] = dwell_summary(data)
+            selected = visit["selected_receiver"]
+            row[key] = (
+                row["receivers"][str(selected)][key]
+                if selected is not None
+                else visit_summary(unavailable("ID dwell unavailable", algorithm))
+            )
+        else:
+            row[key] = dwell_summary(visit)
     scored = [v for v in report["visits"] if v[key]["status"] == "scored"]
     summary = dict(
         scored_visits=len(scored),
@@ -205,8 +239,26 @@ def add_summaries(report, evidence):
     )
 
 
+def dwell_summary(data):
+    summary = visit_summary(data["evidence"])
+    if "frame_holdout" in data["native"]:
+        summary["frame_holdout"] = holdout_summary(data["native"])
+    return summary
+
+
+def _receiver_views(evidence):
+    for visit in evidence["visits"]:
+        if "receivers" in visit:
+            for rx, data in visit["receivers"].items():
+                yield dict(
+                    pair_index=visit["pair_index"], channel=visit["channel"], receiver=rx, **data
+                )
+        else:
+            yield visit
+
+
 def _scored(evidence):
-    return [v for v in evidence["visits"] if v["evidence"]["status"] == "scored"]
+    return [v for v in _receiver_views(evidence) if v["evidence"]["status"] == "scored"]
 
 
 def _empty(title, evidence):
@@ -214,8 +266,8 @@ def _empty(title, evidence):
     ax = fig.subplots()
     ax.axis("off")
     ax.set_title(title, loc="left", fontsize=15, weight="bold")
-    locked = sum(v["native"].get("measured_epochs", 0) >= 8 for v in evidence["visits"])
-    errors = sum(v["evidence"]["status"] == "error" for v in evidence["visits"])
+    locked = sum(v["native"].get("measured_epochs", 0) >= 8 for v in _receiver_views(evidence))
+    errors = sum(v["evidence"]["status"] == "error" for v in _receiver_views(evidence))
     ax.text(
         0.02, 0.61, "No ID dwell produced scored bit evidence.", fontsize=14, transform=ax.transAxes
     )
@@ -236,7 +288,11 @@ def bit_agreement(report, evidence):
         return _empty(f"{evidence['algorithm']} held-out bit agreement", evidence)
     fig = Figure(figsize=(12, max(5.1, 0.43 * len(scored) + 3.8)), layout="constrained")
     grid = fig.add_gridspec(2, 2, width_ratios=(2.5, 1))
-    labels = [f"V{v['pair_index'] + 1} · Ch {v['channel']}" for v in scored]
+    labels = [
+        f"V{v['pair_index'] + 1} · Ch {v['channel']}"
+        + (f" · RX{v['receiver']}" if "receiver" in v else "")
+        for v in scored
+    ]
     bits = list(range(14, -1, -1))
     panels = []
     for idx, (method, name) in enumerate(
@@ -287,6 +343,8 @@ def bit_agreement(report, evidence):
         yticks=range(4),
         yticklabels=["Known markers", "All ID signs", "Measured-start ID", "Pooled ID signs"],
     )
+    if "receiver_ids" in report:
+        ax.set_title("Selected receiver per visit", fontsize=10)
     ax.axvline(50, color="#899399", ls="--", lw=0.8)
     ax.grid(axis="y", alpha=0.2)
     ax.legend(
@@ -353,7 +411,8 @@ def frame_phase(report, evidence):
 
         bit = min(pool, key=lambda b: (margin(b), b["bit"]))["bit"]
         native_id = visit["native"].get("number_low15")
-        entry = f"Visit {visit['pair_index'] + 1} · Ch {visit['channel']} · bit {bit}"
+        receiver = f" · RX{visit['receiver']}" if "receiver" in visit else ""
+        entry = f"Visit {visit['pair_index'] + 1} · Ch {visit['channel']}{receiver} · bit {bit}"
         if native_id is not None:
             entry += f" · ID {native_id}"
         elif candidates:

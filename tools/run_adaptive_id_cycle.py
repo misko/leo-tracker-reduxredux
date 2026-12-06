@@ -16,7 +16,7 @@ from tools.run_satellite_id_scan import write_json
 
 STATE = Path("/var/lib/leo-adaptive-id")
 BULK = Path("/srv/bulk")
-HEADROOM = 1024**3  # A sixteen-pair run needs ~256 MB including endpoint witnesses.
+HEADROOM = 1024**3  # A dual-receiver sixteen-pair run needs 512 MB including witnesses.
 
 
 def fsync_directory(path):
@@ -85,7 +85,10 @@ def seal_interrupted(scan, state):
     path = scan / "run.json"
     original = path.read_bytes()
     run = json.loads(original)
-    if run["run_id"] != scan.name or run["schema"] != "leo.adaptive-id-scan/v1":
+    if run["run_id"] != scan.name or run["schema"] not in {
+        "leo.adaptive-id-scan/v1",
+        "leo.adaptive-id-scan/v2",
+    }:
         raise ValueError(f"unrecognized capture manifest {scan.name}")
     if run["status"] in {"starting", "running"}:
         # Only the lock owner may recover its private spool after a process exit.
@@ -159,6 +162,8 @@ def record(pending):
             "192.168.1.20",
             "--bank",
             "1-4",
+            "--receivers",
+            "both",
             "--edge",
             "lower",
             "--selection",
