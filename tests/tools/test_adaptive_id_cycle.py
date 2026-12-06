@@ -73,6 +73,23 @@ def test_cycle_archives_files_then_frees_spool(tmp_path):
     assert not list((tmp_path / "state/archived").iterdir())
 
 
+def test_journal_identifies_algorithm_and_separates_scored_and_decoded_visits(tmp_path, capsys):
+    def publish_scored(scan):
+        publish(scan)
+        return {
+            "algorithm": "ADAPTID01",
+            "adaptid01": {"scored_visits": 3},
+            "totals": {"measured_frames": 23, "decoded_visits": 0},
+        }
+
+    run(tmp_path, publish=publish_scored)
+    event = json.loads(capsys.readouterr().out)
+    assert event["archived_run"] == ID
+    assert event["algorithm"] == "ADAPTID01" and event["scored_visits"] == 3
+    assert event["measured_frames"] == 23 and event["decoded_visits"] == 0
+    assert event["publish_seconds"] >= 0
+
+
 def test_publish_failure_retains_iq_and_retries_before_capture(tmp_path):
     with pytest.raises(OSError, match="unavailable"):
         run(tmp_path, publish=Mock(side_effect=OSError("unavailable")))

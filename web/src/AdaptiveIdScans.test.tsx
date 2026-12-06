@@ -36,6 +36,7 @@ it("shows edge-conditioned ID rates, conditional ID zero, and exact measured fra
     expect(image).toHaveAttribute("src", root + "/" + scan.run_id + "/artifacts/" + detail.artifacts[i]);
   }
   expect(screen.getAllByRole("img")).toHaveLength(2);
+  expect(screen.queryByRole("heading", {name:"ADAPTID01 bit recovery"})).not.toBeInTheDocument();
 });
 it("continues serving a deep-linked older scan and reports its absence separately from history", async () => {
   history.replaceState({}, "", "/?view=adaptive-id-scans&adaptive_id=missing");
@@ -62,4 +63,60 @@ it("paginates with the exclusive cursor and opens the selected scan", async () =
   fireEvent.change(latest.closest("select")!, {target: {value: oldScan.run_id}});
   expect(window.location.search).toContain("adaptive_id=older-example");
   expect(await screen.findByRole("link", {name: "Link to scan"})).toHaveAttribute("href", "?view=adaptive-id-scans&adaptive_id=older-example");
+});
+
+const counts = {id_agree: 89, id_total: 150, marker_agree: 20, marker_total: 40,
+  measured_id_agree: 38, measured_id_total: 60, pooled_id_agree: 9, pooled_id_total: 15};
+const shared = {...counts, id_agree: 100, marker_agree: 26, pooled_id_agree: 11};
+const phase = {scored_visits: 1, measured_frames: 4, fitted_slots: 10, same_frame: counts, shared_dwell: shared,
+  coherent_candidate_visits: 1, coherent_candidate_ids_low15: [5190]};
+const plots = ["adaptid01-bits.png", "adaptid01-phase.png"];
+const evidence = "adaptid01-evidence.json.gz";
+
+it("shows matched phase statistics, diagnostic candidates and the sealed ADAPTID01 artifacts", async () => {
+  const run = {...detail, algorithm:"ADAPTID01", adaptid01:phase, artifacts: [...detail.artifacts, ...plots], downloads:[evidence],
+    visits: [{...detail.visits[0], adaptid01:{status:"scored",same_frame:counts,shared_dwell:shared,coherent_candidate_low15:5190}}]};
+  mockApi({[root + "?limit=25"]: {items:[run],next_before:null}, [root + "/" + run.run_id]:run});
+  render(<AdaptiveIdScans/>);
+  const scores = await screen.findByRole("table", {name:"Scan phase agreement"});
+  const markerRow = within(scores).getByRole("row", {name:/Known marker signs/});
+  expect(markerRow).toHaveTextContent("50.0% (20 / 40)");
+  expect(markerRow).toHaveTextContent("65.0% (26 / 40)");
+  expect(scores).toHaveTextContent("66.7% (100 / 150)");
+  expect(scores).toHaveTextContent("63.3% (38 / 60)");
+  expect(screen.getByText("Shared-phase candidate 5190")).toBeInTheDocument();
+  expect(within(screen.getByRole("table",{name:"ID recovery by channel"})).queryByText(/5190/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("Phase agreement"));
+  expect(screen.getByRole("table",{name:"Phase agreement for pair 1"})).toHaveTextContent("73.3% (11 / 15)");
+  const artifacts = root + "/" + run.run_id + "/artifacts/";
+  for (const name of plots) expect(screen.getAllByRole("img").some(img => img.getAttribute("src") === artifacts + name)).toBe(true);
+  expect(screen.getByRole("link",{name:/Download per-frame/})).toHaveAttribute("href",artifacts + evidence);
+});
+
+it("labels a scan with no scored dwells and preserves its reason and evidence download", async () => {
+  const run = {...detail, algorithm:"ADAPTID01", adaptid01:{...phase,scored_visits:0,fitted_slots:0,measured_frames:0},
+    downloads:[evidence], visits:[{...detail.visits[0], adaptid01:{status:"unavailable",reason:"No frame clock"}}]};
+  mockApi({[root + "?limit=25"]: {items:[run],next_before:null}, [root + "/" + run.run_id]:run});
+  render(<AdaptiveIdScans/>);
+  expect(await screen.findByText("No dwell produced held-out phase measurements.")).toBeInTheDocument();
+  expect(screen.queryByRole("table",{name:"Scan phase agreement"})).not.toBeInTheDocument();
+  expect(screen.getByText("No frame clock")).toBeInTheDocument();
+  expect(screen.getByRole("link",{name:/Download per-frame/})).toBeInTheDocument();
+});
+
+it("orders per-bit votes from MSB to LSB and preserves ties, missing signs and measured denominators", async () => {
+  const tie = {agree:4, total:6, ones:3, measured_agree:1, measured_total:2, folds_agree:2, folds_total:4};
+  const empty = {agree:0, total:0, ones:0, measured_agree:0, measured_total:0, folds_agree:0, folds_total:0};
+  const bits = [{bit:0,same_frame:empty,shared_phase:empty}, {bit:1,same_frame:tie,shared_phase:{...tie,ones:5}},
+    {bit:14,same_frame:{...tie,ones:1},shared_phase:tie}];
+  const run = {...detail,adaptid01:phase,visits:[{...detail.visits[0],adaptid01:{status:"scored",same_frame:counts,shared_dwell:shared,bits}}]};
+  mockApi({[root+"?limit=25"]:{items:[run],next_before:null},[root+"/"+run.run_id]:run});
+  render(<AdaptiveIdScans/>);
+  fireEvent.click(await screen.findByText("Phase agreement"));
+  fireEvent.click(screen.getByText("Per-bit votes"));
+  const [,msb,one,lsb] = within(screen.getByRole("table",{name:"Per-bit votes for pair 1"})).getAllByRole("row");
+  expect(msb).toHaveTextContent("MSB 14"); expect(msb).toHaveTextContent("1 / 6 · favors 0");
+  expect(one).toHaveTextContent("3 / 6 · tie"); expect(one).toHaveTextContent("5 / 6 · favors 1");
+  expect(one).toHaveTextContent("50.0% (1 / 2)"); expect(one).toHaveTextContent("2 / 4");
+  expect(lsb).toHaveTextContent("LSB 0"); expect(lsb).toHaveTextContent("No scored signs"); expect(lsb).toHaveTextContent("No scored folds");
 });

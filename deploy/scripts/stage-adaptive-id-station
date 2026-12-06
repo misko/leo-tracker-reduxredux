@@ -16,7 +16,8 @@ test -s "$old_dist/index.html"
 test -d "$old_api/src/leo"
 mkdir -p "$release/web/dist"
 git -c safe.directory="$repo" archive HEAD src tools/record_adaptive_id.py \
-    tools/analyze_adaptive_id.py tools/export_adaptive_id_pairs.py tools/publish_adaptive_id.py \
+    tools/analyze_adaptive_id.py tools/adaptid01_report.py tools/export_adaptive_id_pairs.py \
+    tools/publish_adaptive_id.py \
     tools/run_adaptive_id_cycle.py tools/run_satellite_id_scan.py \
     deploy/systemd/leo-adaptive-id-capture.service deploy/systemd/leo-adaptive-id-capture.timer \
     deploy/systemd/leo-api-adaptive-id.conf | tar -x -C "$release"

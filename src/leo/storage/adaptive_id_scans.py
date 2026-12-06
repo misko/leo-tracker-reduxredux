@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 
 RUN_ID = r"adaptive-id-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}"
-PLOTS = frozenset(("timeline.png", "yield.png"))
+PLOTS = frozenset(("timeline.png", "yield.png", "adaptid01-bits.png", "adaptid01-phase.png"))
+DOWNLOADS = frozenset(("adaptid01-evidence.json.gz",))
 SUMMARY_KEYS = (
     "run_id",
     "started_at",
@@ -63,16 +64,20 @@ class AdaptiveIdScanStore:
                 continue
             if len(items) == limit:
                 return {"items": items, "next_before": items[-1]["run_id"]}
-            items.append({name: report[name] for name in SUMMARY_KEYS})
+            summary = {name: report[name] for name in SUMMARY_KEYS}
+            if "algorithm" in report:
+                summary["algorithm"] = report["algorithm"]
+            items.append(summary)
         return {"items": items, "next_before": None}
 
     def artifact(self, run_id: str, name: str) -> bytes:
-        if name not in PLOTS:
+        if name not in PLOTS and name not in DOWNLOADS:
             raise FileNotFoundError(name)
         report = self.detail(run_id)
-        if name not in report["artifacts"]:
+        listing = "downloads" if name in DOWNLOADS else "artifacts"
+        if name not in report.get(listing, []):
             raise FileNotFoundError(name)
         content = self._file(run_id, name).read_bytes()
         if hashlib.sha256(content).hexdigest() != report["artifact_sha256"][name]:
-            raise ValueError("adaptiveID PNG differs from the published report")
+            raise ValueError("adaptiveID artifact differs from the published report")
         return content

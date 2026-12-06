@@ -44,13 +44,14 @@ def adaptive_id_scan_router(store: AdaptiveIdScans | None) -> APIRouter:
         return read(store.detail, run_id)
 
     @router.get("/{run_id}/artifacts/{name}")
-    def plot(run_id: RunId, name: str):
+    def artifact(run_id: RunId, name: str):
         if store is None:
             raise HTTPException(404)
-        return Response(
-            read(store.artifact, run_id, name),
-            media_type="image/png",
-            headers={"X-Content-Type-Options": "nosniff"},
-        )
+        content = read(store.artifact, run_id, name)
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if name == "adaptid01-evidence.json.gz":
+            headers["Content-Disposition"] = f'attachment; filename="{run_id}-{name}"'
+            return Response(content, media_type="application/gzip", headers=headers)
+        return Response(content, media_type="image/png", headers=headers)
 
     return router

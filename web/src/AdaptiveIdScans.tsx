@@ -23,20 +23,44 @@ interface Totals {
 interface Scan {
   run_id: string; started_at: string; status: string; bank: string; edge: string; selection_mode: string;
   sample_rate_hz: number; rf_bandwidth_hz: number; edge_ms: number; id_ms: number; gain_db: number; totals: Totals;
+  algorithm?: string;
 }
 interface History { items: Scan[]; next_before: string | null }
 interface Channel extends Totals { channel: number; by_id: { id: number; visits: number; measured_frames: number }[] }
 interface Frame {epoch: number; offset_ms: number; sample_counter: string}
+interface SignCounts {
+  id_agree: number; id_total: number; marker_agree: number; marker_total: number;
+  measured_id_agree?: number; measured_id_total?: number; pooled_id_agree?: number; pooled_id_total?: number;
+}
+interface PhaseComparison { same_frame: SignCounts; shared_dwell: SignCounts }
+interface PhaseSummary extends PhaseComparison {
+  scored_visits: number; measured_frames: number; fitted_slots: number;
+  coherent_candidate_visits: number; coherent_candidate_ids_low15: number[];
+}
+interface BitReadout {
+  agree: number; total: number; ones: number; measured_agree: number; measured_total: number; folds_agree: number; folds_total: number;
+}
+interface BitEvidence {bit: number; same_frame: BitReadout; shared_phase: BitReadout}
+interface VisitPhase extends Partial<PhaseComparison> {
+  status: "scored" | "unavailable" | "error"; reason?: string | null; coherent_candidate_low15?: number | null;
+  bits?: BitEvidence[];
+}
 interface Visit {
   pair_index: number; channel: number; edge_at: string | null; id_at: string | null; edge_state: "matched" | "quiet" | "unusable";
   id_state: string; id: number | null; measured_frames: number; clock_epochs: number; frames?: Frame[];
   gap_ms: number | null; edge_if_hz: number | null; id_if_hz: number | null; status: string;
   id_reason?: string | null; edge_reason?: string | null;
+  adaptid01?: VisitPhase;
 }
-interface Report extends Scan { channels: Channel[]; visits: Visit[]; artifacts: string[]; error?: string | null }
+interface Report extends Scan {
+  channels: Channel[]; visits: Visit[]; artifacts: string[]; error?: string | null;
+  adaptid01?: PhaseSummary; downloads?: string[];
+}
 const captions: Record<string, string> = {
   "timeline.png": "Edge and ID observations by channel and time",
   "yield.png": "ID decode yield after matched and quiet edges",
+  "adaptid01-bits.png": "Held-out agreement by spacecraft ID bit",
+  "adaptid01-phase.png": "ID-carrier phase by frame and phase estimate",
 };
 const states: Record<string, string> = {
   id_confirmed_active: "Confirmed ID", sync_only: "Frame lock only", unknown: "No confirmed lock",
@@ -44,6 +68,78 @@ const states: Record<string, string> = {
 };
 function yieldText({decoded, eligible}: Yield) {
   return eligible ? `${decoded}/${eligible} (${(100 * decoded / eligible).toLocaleString(undefined, {maximumFractionDigits: 1})}%)` : "No eligible visits";
+}
+function signs(agree: number, total: number) {
+  return total ? `${(100 * agree / total).toFixed(1)}% (${agree.toLocaleString()} / ${total.toLocaleString()})` : "No scored signs";
+}
+function artifactUrl(runId: string, name: string) {
+  return `${root}/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(name)}`;
+}
+function PhaseTable({comparison, label}: {comparison: PhaseComparison; label: string}) {
+  const before = comparison.same_frame, after = comparison.shared_dwell;
+  return <div className="aid-scroll"><table aria-label={label}>
+    <thead><tr><th>Held-out observation</th><th>Same-frame phase</th><th>Shared dwell phase</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Known marker signs</th><td>{signs(before.marker_agree, before.marker_total)}</td><td>{signs(after.marker_agree, after.marker_total)}</td></tr>
+      <tr><th scope="row">ID signs agreeing with the training word</th><td>{signs(before.id_agree, before.id_total)}</td><td>{signs(after.id_agree, after.id_total)}</td></tr>
+      {before.measured_id_total != null && after.measured_id_total != null && before.measured_id_agree != null && after.measured_id_agree != null && <tr>
+        <th scope="row">ID signs at measured starts only</th><td>{signs(before.measured_id_agree, before.measured_id_total)}</td>
+        <td>{signs(after.measured_id_agree, after.measured_id_total)}</td></tr>}
+      {before.pooled_id_total != null && after.pooled_id_total != null && before.pooled_id_agree != null && after.pooled_id_agree != null && <tr>
+        <th scope="row">ID signs pooled within each held-out fold</th><td>{signs(before.pooled_id_agree, before.pooled_id_total)}</td>
+        <td>{signs(after.pooled_id_agree, after.pooled_id_total)}</td></tr>}
+    </tbody>
+  </table></div>;
+}
+function PhaseDiagnostics({report}: {report: Report}) {
+  const phase = report.adaptid01;
+  if (!phase) return null;
+  return <section aria-labelledby="aid-phase-heading">
+    <h3 id="aid-phase-heading">ADAPTID01 bit recovery</h3>
+    <p>{phase.scored_visits} scored {phase.scored_visits === 1 ? "dwell" : "dwells"} · {phase.measured_frames.toLocaleString()} measured starts · {phase.fitted_slots.toLocaleString()} total clock slots</p>
+    {phase.scored_visits > 0 ? <>
+      <p>Four reserved markers have known signs. ID agreement counts individual bit signs matching a word fitted on the other three random folds. Counts pool the scored visits.</p>
+      <PhaseTable comparison={phase} label="Scan phase agreement"/>
+      <p>Shared-phase candidate IDs (low 15 bits) · <strong>{phase.coherent_candidate_ids_low15.join(", ") || "None"}</strong>
+        {phase.coherent_candidate_visits > 0 && ` in ${phase.coherent_candidate_visits} ${phase.coherent_candidate_visits === 1 ? "dwell" : "dwells"}`}.
+        {" "}Complete ID acceptance uses the joint word and marker checks.</p>
+    </> : <p>No dwell produced held-out phase measurements.</p>}
+    {report.downloads?.includes("adaptid01-evidence.json.gz") && <a
+      href={artifactUrl(report.run_id, "adaptid01-evidence.json.gz")}>Download per-frame and per-bit evidence (JSON.gz)</a>}
+  </section>;
+}
+function vote({ones,total}: BitReadout) {
+  if (!total) return "No scored signs";
+  const lead = 2 * ones - total;
+  return `${ones} / ${total} · ${lead === 0 ? "tie" : lead > 0 ? "favors 1" : "favors 0"}`;
+}
+function BitVotes({bits, pair}: {bits: BitEvidence[]; pair: number}) {
+  return <details><summary>Per-bit votes</summary>
+    <p>Votes count frames whose carrier phase favors 1. Agreement compares the observed sign to the other random folds’ training word.</p>
+    <div className="aid-scroll"><table aria-label={`Per-bit votes for pair ${pair}`}>
+      <thead><tr><th>Bit</th><th>Same-frame votes for 1</th><th>Shared-phase votes for 1</th>
+        <th>Shared-phase agreement</th><th>Measured-start agreement</th><th>Folds agreeing</th></tr></thead>
+      <tbody>{[...bits].sort((a,b) => b.bit-a.bit).map(b => {
+        const s = b.shared_phase;
+        return <tr key={b.bit}><th scope="row">{b.bit === 14 ? "MSB 14" : b.bit === 0 ? "LSB 0" : b.bit}</th>
+          <td>{vote(b.same_frame)}</td><td>{vote(s)}</td><td>{signs(s.agree,s.total)}</td>
+          <td>{signs(s.measured_agree,s.measured_total)}</td><td>{s.folds_total ? `${s.folds_agree} / ${s.folds_total}` : "No scored folds"}</td></tr>;
+      })}</tbody>
+    </table></div>
+  </details>;
+}
+function VisitPhaseDetail({visit}: {visit: Visit}) {
+  const phase = visit.adaptid01;
+  if (!phase) return <>—</>;
+  if (phase.status !== "scored" || !phase.same_frame || !phase.shared_dwell) {
+    return <>{phase.status === "error" ? "Phase analysis error" : "Unavailable"}{phase.reason && <small>{phase.reason}</small>}</>;
+  }
+  return <>{phase.coherent_candidate_low15 != null && <small>Shared-phase candidate {phase.coherent_candidate_low15}</small>}
+    <details><summary>Phase agreement</summary>
+    <PhaseTable comparison={{same_frame:phase.same_frame, shared_dwell:phase.shared_dwell}}
+      label={`Phase agreement for pair ${visit.pair_index + 1}`}/>
+    {!!phase.bits?.length && <BitVotes bits={phase.bits} pair={visit.pair_index + 1}/>}
+  </details></>;
 }
 async function get<T>(url: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(url, {signal, cache: "no-store"});
@@ -87,9 +183,10 @@ function ScanDetail({report}: {report: Report}) {
       <div><dt>Recovered low-15 IDs</dt><dd>{totals.ids.join(", ") || "None"}</dd></div>
     </dl>
     <ChannelTable report={report}/>
+    <PhaseDiagnostics report={report}/>
     {report.artifacts.length > 0 && <section className="aid-figures" aria-label="Scan diagnostics">
       {report.artifacts.filter(name => Object.hasOwn(captions, name)).map(name => {
-        const src = `${root}/${encodeURIComponent(report.run_id)}/artifacts/${name}`;
+        const src = artifactUrl(report.run_id, name);
         return <figure key={name}><a href={src} target="_blank" rel="noreferrer">
           <img src={src} loading="lazy" alt={captions[name]}/></a><figcaption>{captions[name]}</figcaption></figure>;
       })}
@@ -98,13 +195,13 @@ function ScanDetail({report}: {report: Report}) {
       <p>Times are local ({Intl.DateTimeFormat().resolvedOptions().timeZone}). Edge and ID dwells are sequential. Each ID is pooled across its dwell. Clock slots include inferred frame starts.</p>
       <div className="aid-scroll"><table aria-label="Captured edge and ID visits">
         <thead><tr><th>Pair</th><th>Channel</th><th>Edge arm</th><th>Edge pilot</th><th>Gap (ms)</th>
-          <th>ID arm</th><th>ID result</th><th>Frame starts</th><th>Clock slots</th></tr></thead>
+          <th>ID arm</th><th>ID result</th><th>Frame starts</th><th>Clock slots</th>{report.adaptid01 && <th>Bit evidence</th>}</tr></thead>
         <tbody>{report.visits.map(v => <tr key={v.pair_index}><th scope="row">{v.pair_index + 1}</th>
           <td>{v.channel}</td><td>{stamp(v.edge_at)}{v.edge_if_hz != null && <small>{(v.edge_if_hz / 1e6).toFixed(4)} MHz IF</small>}</td>
           <td>{v.edge_state}{v.edge_reason && <small>{v.edge_reason}</small>}</td><td>{v.gap_ms?.toFixed(1) ?? "—"}</td>
           <td>{stamp(v.id_at)}{v.id_if_hz != null && <small>{(v.id_if_hz / 1e6).toFixed(4)} MHz IF</small>}</td>
           <td>{v.id == null ? states[v.id_state] ?? v.id_state : `ID ${v.id}`}{v.id_reason && <small>{v.id_reason}</small>}{v.status !== "complete" && <small>{v.status}</small>}</td>
-          <td><MeasuredFrames visit={v}/></td><td>{v.clock_epochs}</td></tr>)}</tbody>
+          <td><MeasuredFrames visit={v}/></td><td>{v.clock_epochs}</td>{report.adaptid01 && <td><VisitPhaseDetail visit={v}/></td>}</tr>)}</tbody>
       </table></div>
     </section>
   </article>;
@@ -170,7 +267,7 @@ export function AdaptiveIdScans() {
         <option value="">Follow {cursor ? "newest on this page" : "latest scan"}</option>
         {selection && !history.items.some(it => it.run_id === selection) && <option value={selection}>{selection}</option>}
         {history.items.map(it => <option key={it.run_id} value={it.run_id}>
-          {stamp(it.started_at, true)} · {it.totals.ids.length ? `IDs ${it.totals.ids.join(", ")}` : "No confirmed ID"} · {it.totals.measured_frames} frame starts
+          {stamp(it.started_at, true)} · {it.totals.ids.length ? `IDs ${it.totals.ids.join(", ")}` : "No confirmed ID"} · {it.totals.measured_frames} frame starts{it.algorithm && ` · ${it.algorithm}`}
         </option>)}
       </select></label>
       {activeId && <a href={scanUrl(activeId)}>Link to scan</a>}

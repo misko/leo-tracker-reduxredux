@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -123,7 +124,9 @@ def drain(pending, retired, destination, publish):
         if scan.is_symlink() or not scan.is_dir() or not scan.name.startswith("adaptive-id-"):
             raise ValueError(f"unexpected adaptiveID spool entry: {scan.name}")
         seal_interrupted(scan, pending.parent)
-        publish(scan)
+        publish_started = time.monotonic()
+        report = publish(scan)
+        publish_seconds = time.monotonic() - publish_started
         archive(scan, destination)
         # A crash during local reclamation must never leave a half-deleted pending run.
         moved = retired / scan.name
@@ -131,10 +134,16 @@ def drain(pending, retired, destination, publish):
         fsync_directory(pending)
         fsync_directory(retired)
         shutil.rmtree(moved)
-        print(
-            json.dumps({"archived_run": scan.name, "destination": str(destination / scan.name)}),
-            flush=True,
-        )
+        event = {"archived_run": scan.name, "destination": str(destination / scan.name)}
+        if report and "adaptid01" in report:
+            event.update(
+                algorithm=report["algorithm"],
+                publish_seconds=round(publish_seconds, 3),
+                scored_visits=report["adaptid01"]["scored_visits"],
+                measured_frames=report["totals"]["measured_frames"],
+                decoded_visits=report["totals"]["decoded_visits"],
+            )
+        print(json.dumps(event), flush=True)
 
 
 def record(pending):

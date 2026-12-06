@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 
@@ -150,3 +151,78 @@ def test_empty_failed_capture_publishes_reason_and_zero_eligible_visits(tmp_path
     assert report["error"] == "station busy"
     assert report["totals"]["pairs"] == 0 and report["totals"]["matched"]["eligible"] == 0
     assert len(report["channels"]) == 4
+    assert report["algorithm"] == "ADAPTID01"
+    assert report["adaptid01"]["scored_visits"] == 0
+    assert report["adaptid01"]["shared_dwell"]["id_total"] == 0
+    assert (folder / "adaptid01-phase.png").read_bytes().startswith(b"\x89PNG")
+    ledger = json.loads(gzip.decompress((folder / report["downloads"][0]).read_bytes()))
+    assert ledger["visits"] == []
+
+
+def test_adaptid01_evidence_compact_sealing_and_retry(tmp_path, monkeypatch):
+    folder, _, replay = scan(tmp_path)
+    replay["algorithm"] = "ADAPTID01"
+    from tools import adaptid01_report as support
+
+    for pair in replay["pairs"]:
+        pair["id"]["adaptid01"] = support.unavailable("no measured clock")
+    pair = replay["pairs"][1]
+    methods = ("same_frame", "shared_phase")
+    counts = {"agree": 7, "total": 11}
+    metrics = {m: {key: counts for key in support.METRICS.values()} for m in methods}
+    frames = [
+        dict(
+            slot=i,
+            sample_offset=13333 * i,
+            measured=i < 8,
+            same_frame_deg=[None] * 15,
+            shared_phase_deg=[float(i)] * 15,
+        )
+        for i in range(11)
+    ]
+    pair["id"]["adaptid01"] = {
+        "algorithm": "ADAPTID01",
+        "schema": "leo.adaptid01-dwell/v1",
+        "status": "scored",
+        "coherent_candidate_low15": 0,
+        "metrics": metrics,
+        "frames": frames,
+        "bits": [{"bit": i, **{m: {**counts, "ones": 5} for m in methods}} for i in range(15)],
+    }
+    monkeypatch.setattr(pub, "replay", lambda _: replay)
+    original = support.frame_phase
+
+    def early_exit(*args):
+        raise RuntimeError("interrupted render")
+
+    monkeypatch.setattr(support, "frame_phase", early_exit)
+    with pytest.raises(RuntimeError, match="interrupted render"):
+        pub.publish(folder)
+    assert not (folder / "report.json").exists()
+    compact = json.loads((folder / "analysis.json").read_bytes())
+    assert "adaptid01" not in compact["pairs"][1]["id"]
+    assert compact["adaptid01_evidence_sha256"]
+    monkeypatch.setattr(pub, "replay", lambda _: pytest.fail("sealed analysis was replayed"))
+    monkeypatch.setattr(support, "frame_phase", original)
+    report = pub.publish(folder)
+    assert report["totals"]["ids"] == [0, 42] and report["visits"][1]["id"] is None
+    assert report["adaptid01"]["coherent_candidate_ids_low15"] == [0]
+    assert report["visits"][1]["adaptid01"]["coherent_candidate_low15"] == 0
+    assert report["visits"][1]["adaptid01"]["bits"][14] == pair["id"]["adaptid01"]["bits"][14]
+    assert report["adaptid01"]["shared_dwell"]["marker_agree"] == 7
+    assert report["adaptid01"]["shared_dwell"]["id_total"] == 11
+    assert (report["adaptid01"]["measured_frames"], report["adaptid01"]["fitted_slots"]) == (8, 11)
+    ledger = json.loads(gzip.decompress((folder / support.EVIDENCE).read_bytes()))
+    assert ledger["source_manifest_sha256"] == report["source_manifest_sha256"]
+    assert ledger["visits"][1]["evidence"]["frames"] == frames
+    assert ledger["visits"][1]["first_sample_counter"] == "18014398509481984"
+    assert pub.publish(folder) == report
+    # A default CLI replay must produce exactly the automatic run's compact receipt.
+    from tools import analyze_adaptive_id
+
+    monkeypatch.setattr(analyze_adaptive_id, "replay", lambda _: replay)
+    analyze_adaptive_id.main([str(folder)])
+    assert pub.digest((folder / "analysis.json").read_bytes()) == report["analysis_sha256"]
+    (folder / support.EVIDENCE).write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="download corrupted"):
+        pub.publish(folder)

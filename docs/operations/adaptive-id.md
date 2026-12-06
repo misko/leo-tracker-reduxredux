@@ -6,7 +6,7 @@ AdaptiveID chooses a Starlink channel, records its edge pilot, and then records 
 
 `leo-adaptive-id-capture.timer` starts a balanced **16-pair** scan on channels 1–4, with lower-edge visits, manual **32 dB** gain, and a 120-second acquisition budget. Each complete scan visits every channel four times. The timer waits 60 seconds after replay, PNG publication and verified archival finish before starting another scan. The one-second, satellite-ID-only and XYZ capture timers are disabled.
 
-IQ is staged under `/var/lib/leo-adaptive-id`. Each published directory under `/srv/bulk/leo/rooftop-minute/adaptive-id` contains the science and witness IQ, native metadata, capture manifest, independent replay, frame ledger in `report.json` and two PNGs. This keeps bulk write latency outside the interval between visits. The first direct-to-bulk trial completed only two pairs within its 120-second budget and saw an ADC rail contact at 40 dB. A local 32 dB trial completed 24 pairs with six per channel.
+IQ is staged under `/var/lib/leo-adaptive-id`. Each published directory under `/srv/bulk/leo/rooftop-minute/adaptive-id` contains the science and witness IQ, native metadata, capture manifest, independent replay, frame ledger in `report.json` and scan plots. ADAPTID01 adds held-out bit evidence and two phase diagnostics. This keeps bulk write latency outside the interval between visits. The first direct-to-bulk trial completed only two pairs within its 120-second budget and saw an ADC rail contact at 40 dB. A local 32 dB trial completed 24 pairs with six per channel.
 
 Open [AdaptiveID scans](http://gauss:8090/?view=adaptive-id-scans) for the per-channel conditional ID values, matched/quiet yield denominators, measured frame starts and UTC-derived visit times. The timeline shows the two sequential dwells. The yield figure includes the number of eligible visits in each group. An ID read combines frames within one dwell. A measured frame carries its own sample counter, and the fitted clock can also contain unmeasured slots.
 
@@ -16,6 +16,24 @@ journalctl -u leo-adaptive-id-capture.service -n 20
 ```
 
 To pause future captures while allowing the current scan and its archive to finish, run `sudo systemctl disable --now leo-adaptive-id-capture.timer`. Resume with `sudo systemctl enable --now leo-adaptive-id-capture.timer`.
+
+## ADAPTID01
+
+The automatic publisher runs ADAPTID01 when it replays a completed scan. The capture-time channel selector uses the narrow ID reader. The published conditional number is the reader's low 15 bits under the D24 layout. To accept a word, the equal-weight and preamble-weighted fits on both random halves must agree, pass the reserved markers and clear the control placements. A measured frame start alone establishes timing. It takes many carrier observations to test a word.
+
+ADAPTID01 also reads each ID carrier twice. One estimate takes the phase of seven known markers in the same frame. The other takes the circular mean of seven-marker orientations across the other three random quarters of the dwell. Each held frame contributes to the evaluation once. Four reserved markers give an independent test with known answers. The reference word for ID-bit agreement is a joint word fitted using only the training frames. A high fraction of agreeing signs measures repeatability. It is not a calibrated probability of the transmitted ID. A separate coherent word is a diagnostic candidate. Only the accepted joint word contributes to the decoded-ID count or labels a visit active.
+
+| Level | Evidence recorded | What to compare |
+|---|---|---|
+| Scan and capture | Run and pair identifiers, actual tuning, gain, bandwidth, rate, sample counters, IQ hashes, UTC arm times and edge-to-ID gap | Repeatable inputs, band placement and pairing |
+| Acquisition | Channel, edge outcome, quality exclusions, matched/quiet eligible denominators, measured frame starts and clock slots | Where the pipeline lost a visit and how often an edge precedes a decoded ID |
+| Complete word | Accepted low-15 value, failure reasons, marker counts in the two fits on both halves, control vetoes and separate coherent candidate when available | Distinguish a repeatable bit, a candidate word and an accepted ID |
+| Held-frame validation | Random fold assignments and seed, training-only comparison words, counts for four reserved markers and 15 observed ID signs under both phase references | Known-answer marker performance and internal ID agreement with explicit denominators |
+| Per bit and frame | Bit index (MSB 14 through LSB 0), both relative phases, sign counts, measured versus interpolated start, timing-track CFO and preamble quality | Weak carriers, phase noise, and disagreements that persist on directly measured starts |
+
+Open a scan in the [adaptiveID web UI](http://gauss:8090/?view=adaptive-id-scans). The existing timeline and yield plots show detection timing and conditional yield. The bit plot compares the two phase references by bit position. The phase plot shows frame-level evidence within a selected dwell. The download `adaptid01-evidence.json.gz` contains the detailed measurements. Quiet scans retain their acquisition counts and explicitly show when phase evidence is unavailable. The report identifies the algorithm and records SHA-256 hashes for its plotted and downloadable artifacts. Earlier reports remain readable with their original evidence.
+
+Expand a scored visit to read its zero/one votes for each bit and the agreement with training frames. A new replay of a previously sealed legacy scan can be saved outside its archive using `tools.analyze_adaptive_id RUN_DIR --output /path/to/new-replay.json` with the Python module invocation below.
 
 ## Capture geometry and channel selection
 

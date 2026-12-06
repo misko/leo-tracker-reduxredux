@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import json
 
@@ -90,3 +91,33 @@ def test_serves_only_published_pngs_and_fails_closed_on_identity_or_symlinks(tmp
     assert client.get(URL, params={"limit": 0}).status_code == 422
     assert client.get(f"{URL}/invalid").status_code == 422
     assert client.post(URL).status_code == 405
+
+
+def test_adaptid01_serves_only_sealed_plots_and_compressed_measurements(tmp_path):
+    store = AdaptiveIdScanStore(tmp_path)
+    report = write_report(store, 1)
+    key = report["run_id"]
+    folder = store.root / key
+    client = api(store)
+    prefix = f"{URL}/{key}/artifacts"
+    name = "adaptid01-evidence.json.gz"
+    data = gzip.compress(b'{"fold":0}')
+    (folder / name).write_bytes(data)
+    assert client.get(f"{prefix}/{name}").status_code == 404
+    report.update(algorithm="ADAPTID01", downloads=[name])
+    report["artifact_sha256"][name] = hashlib.sha256(data).hexdigest()
+    for plot in ("adaptid01-phase.png", "adaptid01-bits.png"):
+        (folder / plot).write_bytes(b"png")
+        report["artifacts"].append(plot)
+        report["artifact_sha256"][plot] = hashlib.sha256(b"png").hexdigest()
+    (folder / "report.json").write_text(json.dumps(report))
+    assert client.get(URL).json()["items"][0]["algorithm"] == "ADAPTID01"
+    for plot in ("adaptid01-phase.png", "adaptid01-bits.png"):
+        response = client.get(f"{prefix}/{plot}")
+        assert response.headers["content-type"] == "image/png" and response.content == b"png"
+    archive = client.get(f"{prefix}/{name}")
+    assert archive.headers["content-type"] == "application/gzip"
+    assert archive.headers["content-disposition"] == f'attachment; filename="{key}-{name}"'
+    assert gzip.decompress(archive.content) == b'{"fold":0}'
+    (folder / name).write_bytes(data[:-1])
+    assert client.get(f"{prefix}/{name}").status_code == 503

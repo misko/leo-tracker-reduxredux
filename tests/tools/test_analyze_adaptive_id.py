@@ -109,3 +109,20 @@ def test_open_manifest_cannot_seal_partial_replay(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(run))
     with pytest.raises(ValueError, match="terminal manifest"):
         analysis.replay(tmp_path)
+
+
+def test_legacy_replay_requires_a_fresh_output_before_writing_sidecars(tmp_path, monkeypatch):
+    old = tmp_path / "analysis.json"
+    original = b'{"schema":"leo.adaptive-id-replay/v1"}'
+    old.write_bytes(original)
+    with monkeypatch.context() as patch:
+        patch.setattr(analysis, "replay", lambda *_: pytest.fail("legacy archive was reopened"))
+        with pytest.raises(SystemExit, match="2"):
+            analysis.main([str(tmp_path)])
+    assert list(tmp_path.iterdir()) == [old]
+    assert old.read_bytes() == original
+    monkeypatch.setattr(analysis, "replay", lambda _: {"algorithm": "ADAPTID01", "pairs": []})
+    output = tmp_path / "new-replay.json"
+    analysis.main([str(tmp_path), "--output", str(output)])
+    assert json.loads(output.read_bytes())["algorithm"] == "ADAPTID01"
+    assert old.read_bytes() == original

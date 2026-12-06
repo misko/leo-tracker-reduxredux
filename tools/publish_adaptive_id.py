@@ -13,6 +13,7 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
 from leo.storage.fast_scan import immutable_bytes, immutable_json
+from tools import adaptid01_report
 from tools.analyze_adaptive_id import replay
 
 ARTIFACTS = ("timeline.png", "yield.png")
@@ -301,9 +302,16 @@ def publish(directory):
         report = json.loads(path.read_bytes())
         if report["schema"] != SCHEMA or report["source_manifest_sha256"] != source:
             raise ValueError("published report differs from capture")
-        for name in ARTIFACTS:
+        names = list(ARTIFACTS)
+        if report.get("algorithm") == adaptid01_report.ALGORITHM:
+            if report.get("artifacts") != [*ARTIFACTS, *adaptid01_report.PLOTS] or report.get(
+                "downloads"
+            ) != [adaptid01_report.EVIDENCE]:
+                raise ValueError("published ADAPTID01 artifact manifest differs")
+            names.extend((*adaptid01_report.PLOTS, adaptid01_report.EVIDENCE))
+        for name in names:
             if digest((directory / name).read_bytes()) != report["artifact_sha256"][name]:
-                raise ValueError(f"published image changed: {name}")
+                raise ValueError(f"published image changed or download corrupted: {name}")
         return report
     analysis_path = directory / "analysis.json"
     if analysis_path.exists():
@@ -313,18 +321,33 @@ def publish(directory):
             for r in analysis["pairs"]
         ):
             # Preserve an older sealed replay and recover individual frame starts from its IQ.
-            analysis = replay(directory)
             analysis_path = directory / "frame-replay.json"
-            immutable_json(analysis_path, analysis)
+            analysis = (
+                json.loads(analysis_path.read_bytes())
+                if analysis_path.exists()
+                else replay(directory)
+            )
     else:
         analysis = replay(directory)
-        immutable_json(analysis_path, analysis)
     report = build_report(run, analysis, source)
+    evidence, analysis = adaptid01_report.prepare_evidence(directory, analysis, run)
+    if not analysis_path.exists():
+        immutable_json(analysis_path, analysis)
     report["analysis_sha256"] = digest(analysis_path.read_bytes())
     report["artifact_sha256"] = {}
-    for name, render in zip(ARTIFACTS, (timeline, yields), strict=True):
+    plots = {ARTIFACTS[0]: lambda: timeline(report), ARTIFACTS[1]: lambda: yields(report)}
+    if evidence is not None:
+        adaptid01_report.add_summaries(report, evidence)
+        report["artifact_sha256"][adaptid01_report.EVIDENCE] = analysis["adaptid01_evidence_sha256"]
+        plots.update(
+            {
+                adaptid01_report.PLOTS[0]: lambda: adaptid01_report.bit_agreement(report, evidence),
+                adaptid01_report.PLOTS[1]: lambda: adaptid01_report.frame_phase(report, evidence),
+            }
+        )
+    for name, render in plots.items():
         data = io.BytesIO()
-        FigureCanvasAgg(render(report)).print_png(data)
+        FigureCanvasAgg(render()).print_png(data)
         content = data.getvalue()
         immutable_bytes(directory / name, content)
         report["artifact_sha256"][name] = digest(content)
