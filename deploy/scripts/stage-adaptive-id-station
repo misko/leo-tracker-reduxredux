@@ -16,6 +16,8 @@ test -s "$old_dist/index.html"
 test -d "$old_api/src/leo"
 mkdir -p "$release/web/dist"
 git -c safe.directory="$repo" archive HEAD src tools/record_adaptive_id.py \
+    tools/record_adaptid04.py tools/run_adaptid04_cycle.py tools/publish_adaptid04.py \
+    tools/adaptid04_ids.py tools/adaptid04_edges.py \
     tools/analyze_adaptive_id.py tools/adaptid01_report.py tools/export_adaptive_id_pairs.py \
     tools/publish_adaptive_id.py tools/publish_adaptid03_doppler.py \
     tools/run_adaptive_id_cycle.py tools/run_satellite_id_scan.py \

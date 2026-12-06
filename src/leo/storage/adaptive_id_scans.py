@@ -16,9 +16,15 @@ PLOTS = frozenset(
         "adaptid02-bits.png",
         "adaptid02-phase.png",
         DOPPLER_PLOT,
+        "edge-doppler.png",
+        "candidate-timing.png",
+        "cadence.png",
     )
 )
-DOWNLOADS = frozenset(("adaptid01-evidence.json.gz", "adaptid02-evidence.json.gz"))
+DOWNLOADS = frozenset((
+    "adaptid01-evidence.json.gz", "adaptid02-evidence.json.gz", "candidate-witnesses.csv",
+    "per-receiver-words.csv", "native-visits.csv", "edge-lanes.csv", "edge-id-yield.csv",
+))
 SUMMARY_KEYS = (
     "run_id",
     "started_at",
@@ -51,10 +57,14 @@ class AdaptiveIdScanStore:
     def detail(self, run_id: str) -> dict:
         report = json.loads(self._file(run_id, "report.json").read_bytes())
         if (
-            report["schema"] not in {"leo.adaptive-id-report/v1", "leo.adaptive-id-report/v2"}
+            report["schema"] not in {"leo.adaptive-id-report/v1", "leo.adaptive-id-report/v2", "leo.adaptive-id-report/v3"}
             or report["run_id"] != run_id
         ):
             raise ValueError("adaptiveID report identity mismatch")
+        if report["schema"] == "leo.adaptive-id-report/v3":
+            if report["algorithm"] != "ADAPTID04" or (report["status"] == "complete" and not report.get("native")):
+                raise ValueError("invalid native adaptiveID report")
+            return report
         try:
             path = self._file(run_id, "adaptid03-doppler.json")
         except FileNotFoundError:
@@ -97,6 +107,11 @@ class AdaptiveIdScanStore:
                 summary["algorithm"] = report["algorithm"]
             if "receiver_ids" in report:
                 summary["receiver_ids"] = report["receiver_ids"]
+            if report.get("native"):
+                evidence = report["native"]["id"]
+                summary["native_summary"] = {
+                    key: evidence[key] for key in ("repeated_candidate_count", "heldout_candidate_count")
+                }
             items.append(summary)
         return {"items": items, "next_before": None}
 

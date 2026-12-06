@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { NativeAdaptiveId, type NativeEvidence } from "./NativeAdaptiveId";
 import "./adaptive-id-scans.css";
 
 const root = "/api/v1/adaptive-id-scans";
@@ -24,6 +25,7 @@ interface Scan {
   run_id: string; started_at: string; status: string; bank: string; edge: string; selection_mode: string;
   sample_rate_hz: number; rf_bandwidth_hz: number; edge_ms: number; id_ms: number; gain_db: number; totals: Totals;
   algorithm?: string; receiver_ids?: number[];
+  native_summary?: {repeated_candidate_count: number; heldout_candidate_count: number};
 }
 interface History { items: Scan[]; next_before: string | null }
 interface Channel extends Totals { channel: number; by_id: { id: number; visits: number; measured_frames: number }[] }
@@ -64,11 +66,15 @@ interface Visit {
   edge_power_dbfs?: number | null; edge_quality_flags?: string[]; id_quality_flags?: string[];
 }
 interface Report extends Scan {
+  native?: NativeEvidence | null;
   channels: Channel[]; visits: Visit[]; artifacts: string[]; error?: string | null;
   adaptid01?: PhaseSummary; adaptid02?: PhaseSummary; downloads?: string[];
   receiver_totals?: Record<string, Totals>; different_id_visits?: number;
 }
 const captions: Record<string, string> = {
+  "edge-doppler.png": "Native edge pilot Doppler by channel and receiver",
+  "candidate-timing.png": "Measured ID frame starts and repeated low-15 words by channel and receiver",
+  "cadence.png": "Window gaps and same-channel revisits from the radio sample counters",
   "adaptid03-doppler.png": "ADAPTID03 Doppler by channel and receiver · edge pilots and ID preambles",
   "timeline.png": "Edge and ID observations by channel and time",
   "yield.png": "ID decode yield after matched and quiet edges",
@@ -76,6 +82,13 @@ const captions: Record<string, string> = {
   "adaptid01-phase.png": "ID-carrier phase by frame and phase estimate",
   "adaptid02-bits.png": "Random held-frame agreement by spacecraft ID bit",
   "adaptid02-phase.png": "ID-carrier phase by frame and phase estimate",
+};
+const nativeDownloads: Record<string, string> = {
+  "edge-lanes.csv": "Edge measurements by receiver",
+  "per-receiver-words.csv": "ID words and frame starts by receiver",
+  "candidate-witnesses.csv": "Candidate witness pairs",
+  "edge-id-yield.csv": "ID evidence after passing and quiet edges",
+  "native-visits.csv": "Visit counters, tunings and quality",
 };
 const states: Record<string, string> = {
   id_confirmed_active: "Confirmed ID", sync_only: "Frame lock only", unknown: "No confirmed lock",
@@ -238,11 +251,13 @@ function ReceiverVisits({visit}: {visit: Visit}) {
 }
 function ScanDetail({report}: {report: Report}) {
   const totals = report.totals;
+  const isNative = report.algorithm === "ADAPTID04";
   return <article aria-labelledby="adaptive-id-detail">
     <h2 id="adaptive-id-detail"><time dateTime={report.started_at}>{stamp(report.started_at, true)}</time></h2>
     <p>Channels {report.bank} · {report.edge} edge · {report.selection_mode} · {report.status} · {report.receiver_ids?.length === 2 ? "2R · RX0 + RX1" : "1R · RX0"} · {report.sample_rate_hz / 1e6} MS/s per receiver · {report.rf_bandwidth_hz / 1e6} MHz RF bandwidth · {report.gain_db} dB gain · {report.edge_ms} ms edge / {report.id_ms} ms ID</p>
     {report.error && <p role="alert">{report.error}</p>}
-    <dl className="aid-metrics">
+    {isNative && report.native && <NativeAdaptiveId evidence={report.native}/>}
+    {!isNative && <><dl className="aid-metrics">
       <div><dt>Complete pairs</dt><dd>{totals.complete_pairs} / {totals.pairs}</dd></div>
       <div><dt>Decoded ID dwells</dt><dd>{totals.decoded_visits}</dd></div>
       <div><dt>Measured frame starts</dt><dd>{totals.measured_frames}</dd></div>
@@ -250,7 +265,7 @@ function ScanDetail({report}: {report: Report}) {
     </dl>
     <ChannelTable report={report}/>
     <ReceiverTotals report={report}/>
-    <PhaseDiagnostics report={report}/>
+    <PhaseDiagnostics report={report}/></>}
     {report.artifacts.length > 0 && <section className="aid-figures" aria-label="Scan diagnostics">
       {report.artifacts.filter(name => Object.hasOwn(captions, name)).map(name => {
         const src = artifactUrl(report.run_id, name);
@@ -258,7 +273,11 @@ function ScanDetail({report}: {report: Report}) {
           <img src={src} loading="lazy" alt={captions[name]}/></a><figcaption>{captions[name]}</figcaption></figure>;
       })}
     </section>}
-    <section aria-labelledby="adaptive-id-visits"><h3 id="adaptive-id-visits">Visits and measured frames</h3>
+    {isNative && !!report.downloads?.length && <section><h3>Scan measurements</h3><ul>
+      {report.downloads.filter(name => Object.hasOwn(nativeDownloads, name)).map(name => <li key={name}>
+        <a href={artifactUrl(report.run_id, name)} download>{nativeDownloads[name]} (CSV)</a></li>)}
+    </ul></section>}
+    {!isNative && <section aria-labelledby="adaptive-id-visits"><h3 id="adaptive-id-visits">Visits and measured frames</h3>
       <p>Times are local ({Intl.DateTimeFormat().resolvedOptions().timeZone}). Edge and ID dwells are sequential. Each ID is pooled across its dwell. Clock slots include inferred frame starts.</p>
       <div className="aid-scroll"><table aria-label="Captured edge and ID visits">
         <thead><tr><th>Pair</th><th>Channel</th><th>Edge arm</th><th>Edge pilot</th><th>Gap (ms)</th>
@@ -270,7 +289,7 @@ function ScanDetail({report}: {report: Report}) {
           <td>{v.ids && v.ids.length > 1 ? `Different receiver IDs · ${v.ids.join(", ")}` : v.id == null ? states[v.id_state] ?? v.id_state : `ID ${v.id}`}{v.id_reason && <small>{v.id_reason}</small>}{v.status !== "complete" && <small>{v.status}</small>}</td>
           <td><MeasuredFrames visit={v}/>{v.selected_receiver != null && <small>RX{v.selected_receiver}</small>}</td><td>{v.clock_epochs}</td>{(report.adaptid01 || report.adaptid02) && <td><ReceiverVisits visit={v}/></td>}</tr>)}</tbody>
       </table></div>
-    </section>
+    </section>}
   </article>;
 }
 
@@ -334,7 +353,9 @@ export function AdaptiveIdScans() {
         <option value="">Follow {cursor ? "newest on this page" : "latest scan"}</option>
         {selection && !history.items.some(it => it.run_id === selection) && <option value={selection}>{selection}</option>}
         {history.items.map(it => <option key={it.run_id} value={it.run_id}>
-          {stamp(it.started_at, true)} · {it.totals.ids.length ? `IDs ${it.totals.ids.join(", ")}` : "No confirmed ID"} · {it.totals.measured_frames} frame starts{it.algorithm && ` · ${it.algorithm}`}
+          {stamp(it.started_at, true)} · {it.status === "failed" ? "Failed" : it.native_summary
+            ? `${it.native_summary.heldout_candidate_count} held-out low-15 · ${it.native_summary.repeated_candidate_count} repeated`
+            : it.totals.ids.length ? `IDs ${it.totals.ids.join(", ")}` : "No confirmed ID"} · {it.totals.measured_frames} frame starts{it.algorithm && ` · ${it.algorithm}`}
         </option>)}
       </select></label>
       {activeId && <a href={scanUrl(activeId)}>Link to scan</a>}

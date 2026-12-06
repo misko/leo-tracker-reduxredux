@@ -1,10 +1,20 @@
 # AdaptiveID edge and spacecraft-ID scans on Gauss
 
-AdaptiveID chooses a Starlink channel, records its edge pilot, and then records its narrow spacecraft-ID band. Each completed pair contains both tunings, including visits where the pilot detector found nothing. Both dwell files are available for independent replay. The production timer owns automatic rooftop acquisition and shares the station lock with the manual recorder.
+AdaptiveID chooses a Starlink channel, records its edge pilot, and then records its narrow spacecraft-ID band. Each completed pair contains both tunings, including visits where the pilot detector found nothing. Both tunings are available for independent replay. The production timer owns automatic rooftop acquisition and shares the station lock with the manual recorder.
 
-## Production on rooftop .20
+## Scheduled ADAPTID04 Fastscan
 
-`leo-adaptive-id-capture.timer` starts a balanced **16-pair** scan on channels 1–4, with lower-edge visits, manual **32 dB** gain, and a 120-second acquisition budget. Each complete scan visits every channel four times. The timer waits 60 seconds after replay, PNG publication and verified archival finish before starting another scan. The one-second, satellite-ID-only and XYZ capture timers are disabled.
+The Gauss scheduler uses rooftop .20 in dual receive mode. Each five-minute session loops through CH1 lower edge, CH1 ID, CH2 lower edge, CH2 ID, CH3 lower edge, CH3 ID, CH4 lower edge and CH4 ID. Each of the eight preloaded profiles retains 20 ms at 10 MS/s with an 8 MHz RF filter and manual 32 dB gain on both receivers. The firmware enforces a 20 ms post-retune guard. The next run starts one minute after replay and publication finish.
+
+The **Adaptive ID scans** view shows the measured pilot frequency offsets on each receiver, retained and skipped dwells, hardware-counter cadence, measured preamble starts, candidate ID words and independent confirmation counts. Short visits span about 15 frame periods. The 16-slot standard reader therefore cannot qualify an individual ID. ADAPTID04 records a candidate when two separate physical visits on the same channel within 30 seconds agree on the low 15 bits, each has four or more measured starts, and the wrong-placement checks pass. Confirmation requires another matching visit held out from the random discovery set. Both simultaneous receiver lanes stay together during splitting. A low-15 word requires separate evidence to associate with a catalog spacecraft or pilot Doppler track.
+
+The cycle spools native segments in `/srv/postgres-nvme/leo-adaptive-id04/pending`. It releases the radio before replay, verifies the copied files on bulk and atomically exposes the completed scan under `/srv/bulk/leo/rooftop-minute/adaptive-id`. The timer waits for the oneshot service, so an analysis backlog delays the next acquisition. A retry drains pending work before arming. The raw IQ, native receipts, PNGs, JSON report and CSVs remain together on bulk. Historic reports retain the acceptance rules of their recorded algorithm.
+
+For initial installation, create the NVMe spool with owner `leo:leo` and mode `0750`. Stage the station release with `deploy/scripts/stage-adaptive-id-station`. At cutover, let the previous job finish, drain its spool with `tools.run_adaptive_id_cycle --drain-only`, install the versioned service, reload systemd, switch the release, restart the read-only API and enable the existing timer. For native publication recovery, `tools.run_adaptid04_cycle --drain-only` replays and archives pending native scans without arming the radio.
+
+## Earlier 120 ms edge / 240 ms ID schedule
+
+Before ADAPTID04 the timer started a balanced **16-pair** scan on channels 1–4, with lower-edge visits, manual **32 dB** gain, and a 120-second acquisition budget. Each complete scan visits every channel four times. The timer waits 60 seconds after replay, PNG publication and verified archival finish before starting another scan. The one-second, satellite-ID-only and XYZ capture timers are disabled.
 
 The two-receiver schedule passes `--receivers both` and requires the physical v0.65 2R2T image. Both RX inputs share the LO and capture each edge and ID dwell simultaneously at 10 MS/s per receiver with 8 MHz RF bandwidth. The v2 capture manifest records `receiver_ids: [0,1]` and each time sample occupies eight bytes, ordered I0, Q0, I1, Q1 as little-endian signed 16-bit values. A 120 ms edge has 9.6 MB of science IQ and a 240 ms ID dwell has 19.2 MB. Hardware counters count simultaneous sample times. Paired native metadata verifies both lanes and their fixed gains, continuity and the endpoint witness. Older v1 recordings contain one complex receiver and can still be replayed.
 
@@ -65,7 +75,7 @@ The default `--selection id-weighted` visits all four channels first. A frame lo
 
 Use `--selection balanced` to build the first training and evaluation sets. Every complete block visits each of the four channels once, in seeded random order. Use different seeds across runs to vary the order. Both modes acquire the ID dwell after every edge, even when an edge looks quiet.
 
-## Station commands
+## Historical paired-dwell commands
 
 Run from the tracker checkout on Gauss. The same station environment supplies the metadata-enabled libiio, the pinned pilot detector and the narrow ID reader. Previewing the plan only needs the tracker environment.
 
