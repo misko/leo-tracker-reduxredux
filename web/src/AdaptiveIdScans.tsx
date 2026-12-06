@@ -69,6 +69,7 @@ interface Report extends Scan {
   receiver_totals?: Record<string, Totals>; different_id_visits?: number;
 }
 const captions: Record<string, string> = {
+  "adaptid03-doppler.png": "ADAPTID03 Doppler by channel and receiver · edge pilots and ID preambles",
   "timeline.png": "Edge and ID observations by channel and time",
   "yield.png": "ID decode yield after matched and quiet edges",
   "adaptid01-bits.png": "Held-out agreement by spacecraft ID bit",

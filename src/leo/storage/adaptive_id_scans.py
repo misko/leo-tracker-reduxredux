@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 RUN_ID = r"adaptive-id-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}"
+DOPPLER_PLOT = "adaptid03-doppler.png"
 PLOTS = frozenset(
     (
         "timeline.png",
@@ -14,6 +15,7 @@ PLOTS = frozenset(
         "adaptid01-phase.png",
         "adaptid02-bits.png",
         "adaptid02-phase.png",
+        DOPPLER_PLOT,
     )
 )
 DOWNLOADS = frozenset(("adaptid01-evidence.json.gz", "adaptid02-evidence.json.gz"))
@@ -53,6 +55,20 @@ class AdaptiveIdScanStore:
             or report["run_id"] != run_id
         ):
             raise ValueError("adaptiveID report identity mismatch")
+        try:
+            path = self._file(run_id, "adaptid03-doppler.json")
+        except FileNotFoundError:
+            return report
+        publication = json.loads(path.read_bytes())
+        if (
+            publication["schema"] != "leo.adaptid03-doppler/v1"
+            or publication["run_id"] != run_id
+            or publication["source_manifest_sha256"] != report["source_manifest_sha256"]
+            or not re.fullmatch("[0-9a-f]{64}", publication["png_sha256"])
+        ):
+            raise ValueError("ADAPTID03 Doppler plot does not match the scan")
+        report["artifacts"] = [DOPPLER_PLOT, *report["artifacts"]]
+        report["artifact_sha256"][DOPPLER_PLOT] = publication["png_sha256"]
         return report
 
     def page(self, limit: int, before: str | None = None) -> dict:

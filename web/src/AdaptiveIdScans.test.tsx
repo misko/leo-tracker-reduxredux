@@ -21,6 +21,17 @@ function mockApi(pages: Record<string, unknown>) {
 }
 afterEach(() => {cleanup(); vi.unstubAllGlobals(); history.replaceState({}, "", "/");});
 
+it("links the published ADAPTID03 Doppler figure from its scan detail", async () => {
+  const name = "adaptid03-doppler.png";
+  const run = {...detail, artifacts:[name, ...detail.artifacts]};
+  mockApi({[root+"?limit=25"]:{items:[run],next_before:null}, [root+"/"+run.run_id]:run});
+  render(<AdaptiveIdScans/>);
+  const image = await screen.findByRole("img",{name:/ADAPTID03 Doppler by channel and receiver/});
+  const url = root+"/"+run.run_id+"/artifacts/"+name;
+  expect(image).toHaveAttribute("src",url);
+  expect(image.closest("a")).toHaveAttribute("href",url);
+});
+
 it("shows edge-conditioned ID rates, conditional ID zero, and exact measured frame counters", async () => {
   mockApi({[root + "?limit=25"]: {items: [scan], next_before: null}, [root + "/" + scan.run_id]: detail});
   render(<AdaptiveIdScans/>);

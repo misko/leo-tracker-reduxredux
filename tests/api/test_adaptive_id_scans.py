@@ -106,6 +106,37 @@ def test_dual_reports_share_history_with_single_receiver_scans(tmp_path):
     assert items[1]["run_id"] == old["run_id"] and "receiver_ids" not in items[1]
 
 
+def test_publishes_doppler_only_for_the_bound_capture_and_verified_image(tmp_path):
+    store = AdaptiveIdScanStore(tmp_path)
+    report = write_report(store, 1)
+    key = report["run_id"]
+    folder = store.root / key
+    source = hashlib.sha256(b"this capture").hexdigest()
+    report["source_manifest_sha256"] = source
+    original = json.dumps(report)
+    (folder / "report.json").write_text(original)
+    client = api(store)
+    page = f"{URL}/{key}"
+    name = "adaptid03-doppler.png"
+    plot = b"verified figure"
+    (folder / name).write_bytes(plot)
+    assert client.get(f"{page}/artifacts/{name}").status_code == 404
+    publication = {
+        "schema": "leo.adaptid03-doppler/v1", "run_id": key,
+        "source_manifest_sha256": source, "png_sha256": hashlib.sha256(plot).hexdigest(),
+    }
+    path = folder / "adaptid03-doppler.json"
+    path.write_text(json.dumps(publication))
+    assert client.get(page).json()["artifacts"] == [name, "timeline.png"]
+    image = client.get(f"{page}/artifacts/{name}")
+    assert image.content == plot and image.headers["content-type"] == "image/png"
+    assert (folder / "report.json").read_text() == original
+    (folder / name).write_bytes(b"different")
+    assert client.get(f"{page}/artifacts/{name}").status_code == 503
+    path.write_text(json.dumps(publication | {"source_manifest_sha256": "0" * 64}))
+    assert client.get(page).status_code == 503
+
+
 @pytest.mark.parametrize("algorithm", ["ADAPTID01", "ADAPTID02"])
 def test_serves_versioned_sealed_plots_and_compressed_measurements(tmp_path, algorithm):
     store = AdaptiveIdScanStore(tmp_path)
