@@ -52,6 +52,7 @@ import { NativeRecordings } from "./NativeRecordings";
 import { PositionErrorPanel } from "./PositionErrorPanel";
 import { FastScanView } from "./FastScanView";
 import { MinuteBursts } from "./MinuteBursts";
+import { AdaptiveIdScans } from "./AdaptiveIdScans";
 import type {
   AnalysisState,
   ActiveQueueV1,
@@ -74,16 +75,18 @@ const analysisStates: Array<[string, string]> = [
   ["no_result", "No result"],
 ];
 
-type PrimaryView = "adaptive" | "position-error" | "legacy" | "recordings" | "queue" | "native" | "sky" | "tle" | "minute-bursts";
+type PrimaryView = "adaptive" | "position-error" | "legacy" | "recordings" | "queue" | "native" | "sky" | "tle" | "minute-bursts" | "adaptive-id-scans";
 
 export default function App() {
-  const [view, setView] = useState<PrimaryView>(() =>
-    new URLSearchParams(window.location.search).get("view") === "minute-bursts" ? "minute-bursts" : "adaptive"
-  );
+  const [view, setView] = useState<PrimaryView>(() => {
+    const page = new URLSearchParams(window.location.search).get("view");
+    return page === "minute-bursts" || page === "adaptive-id-scans" ? page : "adaptive";
+  });
   useEffect(() => {
     const restoreScanView = () => {
       const params = new URLSearchParams(window.location.search);
-      if (params.get("view") === "minute-bursts") setView("minute-bursts");
+      const page = params.get("view");
+      if (page === "minute-bursts" || page === "adaptive-id-scans") setView(page);
       else if (params.has("scan_id")) setView("adaptive");
     };
     window.addEventListener("popstate", restoreScanView);
@@ -221,14 +224,15 @@ export default function App() {
         view={view}
         onView={next => {
           const url = new URL(window.location.href);
-          if (next === "minute-bursts") {
+          if (next === "minute-bursts" || next === "adaptive-id-scans") {
             url.searchParams.delete("scan_id");
             url.searchParams.delete("scan_kind");
             url.searchParams.set("view", next);
-          } else if (url.searchParams.get("view") === "minute-bursts") {
+          } else if (["adaptive-id-scans", "minute-bursts"].includes(url.searchParams.get("view") ?? "")) {
             url.searchParams.delete("view");
-            url.searchParams.delete("burst");
           }
+          if (next !== "minute-bursts") url.searchParams.delete("burst");
+          if (next !== "adaptive-id-scans") url.searchParams.delete("adaptive_id");
           if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
           setView(next);
         }}
@@ -240,7 +244,7 @@ export default function App() {
         onStartCapture={() => void updateCapture("start")}
         onStopCapture={() => void updateCapture("stop")}
       />
-      {view === "minute-bursts" ? <MinuteBursts /> : view === "adaptive" ? (
+      {view === "adaptive-id-scans" ? <AdaptiveIdScans /> : view === "minute-bursts" ? <MinuteBursts /> : view === "adaptive" ? (
         <AdaptiveScannerView />
       ) : view === "position-error" ? (
         <PositionErrorPanel />
@@ -337,6 +341,8 @@ function Header({
         </div>
       </div>
       <nav className="primary-nav" aria-label="Primary views">
+        <button type="button" aria-current={view === "adaptive-id-scans" ? "page" : undefined}
+          onClick={() => onView("adaptive-id-scans")}>AdaptiveID scans</button>
         <button
           type="button"
           aria-current={view === "adaptive" ? "page" : undefined}

@@ -1,0 +1,78 @@
+"""Read-only access to published adaptiveID reports beside their paired captures."""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+RUN_ID = r"adaptive-id-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}"
+PLOTS = frozenset(("timeline.png", "yield.png"))
+SUMMARY_KEYS = (
+    "run_id",
+    "started_at",
+    "status",
+    "bank",
+    "edge",
+    "selection_mode",
+    "sample_rate_hz",
+    "rf_bandwidth_hz",
+    "edge_ms",
+    "id_ms",
+    "gain_db",
+    "totals",
+)
+
+
+class AdaptiveIdScanStore:
+    def __init__(self, bulk_root: Path):
+        self.root = bulk_root / "rooftop-minute" / "adaptive-id"
+
+    def _file(self, run_id: str, name: str) -> Path:
+        if not re.fullmatch(RUN_ID, run_id):
+            raise FileNotFoundError(run_id)
+        folder = self.root / run_id
+        path = folder / name
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            raise FileNotFoundError(name)
+        return path
+
+    def detail(self, run_id: str) -> dict:
+        report = json.loads(self._file(run_id, "report.json").read_bytes())
+        if report["schema"] != "leo.adaptive-id-report/v1" or report["run_id"] != run_id:
+            raise ValueError("adaptiveID report identity mismatch")
+        return report
+
+    def page(self, limit: int, before: str | None = None) -> dict:
+        try:
+            keys = sorted(
+                (
+                    entry.name
+                    for entry in self.root.iterdir()
+                    if re.fullmatch(RUN_ID, entry.name) and (before is None or entry.name < before)
+                ),
+                reverse=True,
+            )
+        except FileNotFoundError:
+            keys = []
+        items = []
+        for key in keys:
+            try:
+                report = self.detail(key)
+            except FileNotFoundError:
+                # The publisher seals report.json after the last PNG.
+                continue
+            if len(items) == limit:
+                return {"items": items, "next_before": items[-1]["run_id"]}
+            items.append({name: report[name] for name in SUMMARY_KEYS})
+        return {"items": items, "next_before": None}
+
+    def artifact(self, run_id: str, name: str) -> bytes:
+        if name not in PLOTS:
+            raise FileNotFoundError(name)
+        report = self.detail(run_id)
+        if name not in report["artifacts"]:
+            raise FileNotFoundError(name)
+        content = self._file(run_id, name).read_bytes()
+        if hashlib.sha256(content).hexdigest() != report["artifact_sha256"][name]:
+            raise ValueError("adaptiveID PNG differs from the published report")
+        return content

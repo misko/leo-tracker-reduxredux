@@ -11,6 +11,7 @@ from fastapi import Path as ApiPath
 from fastapi.staticfiles import StaticFiles
 
 from leo.acquisition import CaptureAuthorityError
+from leo.api.adaptive_id_scans import AdaptiveIdScans, adaptive_id_scan_router
 from leo.api.adaptive_tle_position import adaptive_tle_position_router
 from leo.api.artifacts import RegisteredArtifactError, RegisteredArtifactResolver
 from leo.api.blind_regional import blind_regional_router
@@ -263,6 +264,7 @@ def create_app(
     adaptive_hop_analysis: AdaptiveHopAnalysisPresentationReader | None = None,
     partial_band_analysis: PartialBandReader | None = None,
     fast_scans: FastScanReports | None = None,
+    adaptive_id_scans: AdaptiveIdScans | None = None,
     minute_bursts: MinuteBursts | None = None,
     graph_positions: GraphPositions | None = None,
     shared_fast_scans: SharedFastScanReader | None = None,
@@ -289,6 +291,7 @@ def create_app(
         openapi_url=None,
     )
     resolver = RegisteredArtifactResolver(artifact_root)
+    app.include_router(adaptive_id_scan_router(adaptive_id_scans))
     app.include_router(minute_burst_router(minute_bursts))
     app.include_router(partial_band_router(partial_band_analysis))
     app.include_router(shared_fast_scan_router(shared_fast_scans))

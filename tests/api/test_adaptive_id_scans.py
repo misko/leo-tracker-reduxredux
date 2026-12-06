@@ -1,0 +1,92 @@
+import hashlib
+import json
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from leo.api.adaptive_id_scans import adaptive_id_scan_router
+from leo.storage.adaptive_id_scans import AdaptiveIdScanStore
+
+
+def resource(sequence):
+    return f"adaptive-id-20261206T10250{sequence}Z-1234abcd"
+
+
+def write_report(store, sequence):
+    run_id = resource(sequence)
+    folder = store.root / run_id
+    folder.mkdir(parents=True)
+    data = {
+        "schema": "leo.adaptive-id-report/v1",
+        "run_id": run_id,
+        "started_at": "2026-12-06T10:25:01Z",
+        "status": "complete",
+        "bank": "1-4",
+        "edge": "lower",
+        "selection_mode": "balanced",
+        "sample_rate_hz": 10_000_000,
+        "rf_bandwidth_hz": 8_000_000,
+        "gain_db": 40,
+        "edge_ms": 120,
+        "id_ms": 240,
+        "totals": {"ids": [0], "measured_frames": 13},
+        "channels": [],
+        "visits": [],
+        "artifacts": ["timeline.png"],
+        "artifact_sha256": {"timeline.png": hashlib.sha256(b"\x89PNG\r\n\x1a\n").hexdigest()},
+    }
+    (folder / "report.json").write_text(json.dumps(data))
+    (folder / "timeline.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    return data
+
+
+def api(store):
+    application = FastAPI()
+    application.include_router(adaptive_id_scan_router(store))
+    return TestClient(application)
+
+
+URL = "/api/v1/adaptive-id-scans"
+
+
+def test_index_paginates_completed_publications_and_detail_preserves_zero_id(tmp_path):
+    store = AdaptiveIdScanStore(tmp_path)
+    client = api(store)
+    assert client.get(URL).json() == {"items": [], "next_before": None}
+    first = write_report(store, 1)
+    last = write_report(store, 3)
+    (store.root / resource(2)).mkdir()
+    page = client.get(URL, params={"limit": 1})
+    (item,) = page.json()["items"]
+    assert item["run_id"] == last["run_id"] and "visits" not in item
+    assert page.json()["next_before"] == last["run_id"]
+    next_page = client.get(URL, params={"before": last["run_id"]}).json()
+    assert [r["run_id"] for r in next_page["items"]] == [first["run_id"]]
+    assert next_page["next_before"] is None
+    assert client.get(f"{URL}/{first['run_id']}").json() == first
+    assert client.get(f"{URL}/{resource(2)}").status_code == 404
+
+
+def test_serves_only_published_pngs_and_fails_closed_on_identity_or_symlinks(tmp_path):
+    store = AdaptiveIdScanStore(tmp_path)
+    report = write_report(store, 1)
+    key = report["run_id"]
+    folder = store.root / key
+    client = api(store)
+    page = f"{URL}/{key}"
+    image = client.get(f"{page}/artifacts/timeline.png")
+    assert image.headers["content-type"] == "image/png"
+    assert image.content == b"\x89PNG\r\n\x1a\n"
+    (folder / "timeline.png").write_bytes(b"damaged")
+    assert client.get(f"{page}/artifacts/timeline.png").status_code == 503
+    for name in ("yield.png", "run.json", "pair-00000-id.ci16"):
+        (folder / name).write_bytes(b"private")
+        assert client.get(f"{page}/artifacts/{name}").status_code == 404
+    (folder / "timeline.png").unlink()
+    (folder / "timeline.png").symlink_to(folder / "pair-00000-id.ci16")
+    assert client.get(f"{page}/artifacts/timeline.png").status_code == 404
+    (folder / "report.json").write_text(json.dumps(dict(report, run_id=resource(2))))
+    assert client.get(page).status_code == 503
+    assert client.get(URL, params={"limit": 0}).status_code == 422
+    assert client.get(f"{URL}/invalid").status_code == 422
+    assert client.post(URL).status_code == 405

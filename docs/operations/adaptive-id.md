@@ -1,0 +1,74 @@
+# AdaptiveID edge and spacecraft-ID scans on Gauss
+
+AdaptiveID chooses a Starlink channel, records its edge pilot, and then records its narrow spacecraft-ID band. Each completed pair contains both tunings, including visits where the pilot detector found nothing. Both dwell files are available for independent replay. The production timer owns automatic rooftop acquisition and shares the station lock with the manual recorder.
+
+## Production on rooftop .20
+
+`leo-adaptive-id-capture.timer` starts a balanced **16-pair** scan on channels 1–4, with lower-edge visits, manual **32 dB** gain, and a 120-second acquisition budget. Each complete scan visits every channel four times. The timer waits 60 seconds after replay, PNG publication and verified archival finish before starting another scan. The one-second, satellite-ID-only and XYZ capture timers are disabled.
+
+IQ is staged under `/var/lib/leo-adaptive-id`. Each published directory under `/srv/bulk/leo/rooftop-minute/adaptive-id` contains the science and witness IQ, native metadata, capture manifest, independent replay, frame ledger in `report.json` and two PNGs. This keeps bulk write latency outside the interval between visits. The first direct-to-bulk trial completed only two pairs within its 120-second budget and saw an ADC rail contact at 40 dB. A local 32 dB trial completed 24 pairs with six per channel.
+
+Open [AdaptiveID scans](http://gauss:8090/?view=adaptive-id-scans) for the per-channel conditional ID values, matched/quiet yield denominators, measured frame starts and UTC-derived visit times. The timeline shows the two sequential dwells. The yield figure includes the number of eligible visits in each group. An ID read combines frames within one dwell. A measured frame carries its own sample counter, and the fitted clock can also contain unmeasured slots.
+
+```bash
+systemctl list-timers leo-adaptive-id-capture.timer
+journalctl -u leo-adaptive-id-capture.service -n 20
+```
+
+To pause future captures while allowing the current scan and its archive to finish, run `sudo systemctl disable --now leo-adaptive-id-capture.timer`. Resume with `sudo systemctl enable --now leo-adaptive-id-capture.timer`.
+
+## Capture geometry and channel selection
+
+The defaults are channels 1–4, lower edges, single RX0, 10 MS/s complex CI16, an 8 MHz RF filter and 40 dB manual gain. Each pair contains **120 ms of edge IQ and 240 ms of ID IQ**. Channel 2 uses approximately 1209.6875 MHz IF at its lower edge and 1308.4766 MHz IF for ID. Select `--edge upper` to scout the upper edge while keeping each ID tuning fixed. Bank `5-8` assumes a 10.60 GHz LNB LO. The recorder retunes the Pluto IF only. Select that bank when the feed supplies the corresponding IF.
+
+The host chooses each pair and tunes the radio twice. Each dwell has its own stream ID, acquisition timestamps, actual IF, native SPC1 sample counters, 20 ms of settling samples and an endpoint witness. Each valid edge dwell is immediately followed by an ID acquisition attempt. Scoring the edge and writing science files happen after the ID attempt. A failed ID acquisition is recorded against its edge. The measured edge-to-ID gap is available per complete pair. Historical fast-lock revisit times do not apply to this host-managed mode.
+
+The default `--selection id-weighted` visits all four channels first. A frame lock and a control-checked ID raise the channel’s revisit weight from 1 to as much as 3. The boost decays over five seconds from the ID observation. An undecodable visit supplies no new evidence of activity. A channel due for coverage gets priority once eight pair selections have elapsed since its last visit. The ALGO08 matched pilot detector scores each 20 ms of edge IQ for later comparison. Each channel selection records its probability and reason.
+
+Use `--selection balanced` to build the first training and evaluation sets. Every complete block visits each of the four channels once, in seeded random order. Use different seeds across runs to vary the order. Both modes acquire the ID dwell after every edge, even when an edge looks quiet.
+
+## Station commands
+
+Run from the tracker checkout on Gauss. The same station environment supplies the metadata-enabled libiio, the pinned pilot detector and the narrow ID reader. Previewing the plan only needs the tracker environment.
+
+```bash
+.venv/bin/python -m tools.record_adaptive_id plan --bank 1-4 --edge lower --pairs 8
+```
+
+For an authorized manual collection, this invocation uses the station account and shared radio lock. The capture prints its run directory. `--seconds` bounds the run and `--pairs` limits the number of pairs.
+
+```bash
+sudo -u leo env PYTHONPATH="$PWD/src:$PWD" LD_LIBRARY_PATH=/opt/leo-xyz/runtime/venv/lib \
+  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /opt/leo-xyz/runtime/venv/bin/python \
+  -m tools.record_adaptive_id capture --selection balanced --bank 1-4 --edge lower --pairs 8 --seconds 60
+```
+
+To replay, set `run_dir` to the printed directory under `/srv/bulk/leo/rooftop-minute/adaptive-id`. This writes `analysis.json` alongside `run.json` and the counter-tagged IQ. A partial pair is counted separately.
+
+```bash
+sudo -u leo env PYTHONPATH="$PWD/src:$PWD" LD_LIBRARY_PATH=/opt/leo-xyz/runtime/venv/lib \
+  OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /opt/leo-xyz/runtime/venv/bin/python \
+  -m tools.analyze_adaptive_id "$run_dir"
+```
+
+The narrow ID reader searches the dominant frame clock in each continuous ID dwell. A conditional low-15 result requires agreement across random subsets and marker/control checks under the assumed D24 record layout. An abstention is a valid outcome. A strong edge and a conditional ID on the next tuning establish temporal proximity on the same channel. Multiple spacecraft can be audible, so assigning the ID to a particular pilot track needs additional evidence such as compatible Doppler on repeated pairs.
+
+## Learning an edge detector from the pairs
+
+`id_confirmed_active` requires at least eight measured preamble epochs on the same clock and an accepted low-15 ID. `sync_only` retains visits with that lock whose ID failed the checks. `unknown` means the usable ID samples gave insufficient evidence of lock. Capture or analysis failures and quality-flagged ID dwells are tracked separately. Only the confirmed outcome supplies a positive physical-activity label. Emission or reception can change between the two dwells. The sample-counter gap is saved for that reason.
+
+Export a snapshot from completed runs, including incomplete pairs from runs that stopped early. The exporter prefers a replay bound to the exact capture manifest and falls back to the live readout when a replay is absent.
+
+```bash
+.venv/bin/python -m tools.export_adaptive_id_pairs --output "$snapshot_path"
+```
+
+Set `snapshot_path` to a new JSON filename. Each row includes the preceding edge power, matched-pilot hits and margins, selected channel, and the subsequent ID outcome. `id_dwell_activity_positive` is 1 or unknown. For the practical question “will the next ID dwell decode?”, `next_id_decoded` also permits 0 for a usable dwell where the decoder abstained. Analyze that second target using `eligible_for_decode_prediction`. ID values, selection probabilities, tuning gap and IQ references are under `audit` so the ID outcome cannot leak into edge features. Evaluate an edge-only score against both historical power and matched-pilot baselines. Randomly assign whole passes or independent scan groups to train and test, and compare ID yield at a fixed fraction of selected visits on the balanced cohort. Break out results by channel, edge and measured gap.
+
+## Evidence behind the defaults
+
+In 1,380 historical adaptive scans, the old RX0 energy threshold flagged 17,294 of 1,254,209 visits that passed a matched pilot search on either lane. Its 1.38% recall is the reason to retain a same-channel ID dwell after quiet edge measurements. The reference examines the first 20 ms of a 120 ms dwell. The archive contains no simultaneous ID labels. [Historical detector review](/srv/bulk/leo/research/20261206-adaptive-id-detector/README.md)
+
+In a separate 90-scan sample, the probability of a pilot detection on the next same-channel visit within three seconds was 54.0% following a matched pilot and 32.7% following a pilot miss. A previous energy ACTIVE gave 38.8%, and a previous energy QUIET gave 41.5%. That supports using recent waveform evidence to choose revisits. The new acquisition path's actual revisit time and ID yield require a paired rooftop run. [Next-visit counts](/srv/bulk/leo/research/20261206-adaptive-id-detector/revisits-sample.json)
+
+Offline the new reader recovered conditional low-15 values 2694 and 1133 from two separate 240 ms rooftop windows. Each window was deliberately selected for the most archived preamble detections in its recording. This tests the ID readout when signal is present. The 64-visit edge replay used separate historical RF data. [ID readout and controls](/srv/bulk/leo/research/20261206-adaptive-id-detector/replay-roof-id.json) · [RX0 edge replay](/srv/bulk/leo/research/20261206-adaptive-id-detector/replay-new-edge.json)

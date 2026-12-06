@@ -1,0 +1,31 @@
+[Unit]
+Description=Record and publish a balanced four-channel rooftop adaptiveID scan
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/bulk/leo/rooftop-minute
+ConditionPathIsMountPoint=/srv/bulk
+
+[Service]
+Type=oneshot
+User=leo
+Group=leo
+WorkingDirectory=/opt/leo-adaptive-id/current
+StateDirectory=leo-adaptive-id
+StateDirectoryMode=0750
+Environment=PYTHONPATH=/opt/leo-adaptive-id/current/src:/opt/leo-adaptive-id/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PLUTO_V065_SCRIPTS=/opt/leo-rooftop-minute/current/v065
+Environment=LD_LIBRARY_PATH=/opt/leo-xyz/runtime/venv/lib
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MPLBACKEND=Agg
+Environment=MPLCONFIGDIR=/var/lib/leo-adaptive-id/.matplotlib
+ExecStart=/opt/leo-xyz/runtime/venv/bin/python -m tools.run_adaptive_id_cycle
+TimeoutStartSec=15min
+TimeoutStopSec=90s
+KillSignal=SIGINT
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/bulk/leo/rooftop-minute/adaptive-id /run/leo-adaptive-pipeline.lock /tmp
+UMask=0027

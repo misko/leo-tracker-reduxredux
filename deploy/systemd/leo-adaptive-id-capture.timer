@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the next rooftop adaptiveID scan a minute after publication finishes
+
+[Timer]
+OnActiveSec=3s
+OnUnitInactiveSec=60s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

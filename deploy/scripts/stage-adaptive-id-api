@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Add the paired scan reader to a copy of the station's current API source tree."""
+
+import argparse
+import shutil
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("previous_api", type=Path, help="active release's api directory")
+    parser.add_argument("new_api", type=Path, help="fresh release's api directory")
+    args = parser.parse_args()
+    source = Path(__file__).resolve().parents[2] / "src" / "leo"
+    edits = {
+        "api/app.py": (
+            ("from leo.api.minute_bursts import", "from leo.api.adaptive_id_scans import"),
+            (
+                "    minute_bursts: MinuteBursts | None",
+                "    adaptive_id_scans: AdaptiveIdScans | None",
+            ),
+            (
+                "    app.include_router(minute_burst_router(",
+                "    app.include_router(adaptive_id_scan_router(",
+            ),
+        ),
+        "api/production.py": (
+            ("from leo.storage.minute_bursts import", "from leo.storage.adaptive_id_scans import"),
+            (
+                "            minute_bursts=MinuteBurstStore(",
+                "            adaptive_id_scans=AdaptiveIdScanStore(",
+            ),
+        ),
+    }
+    previous = args.previous_api / "src" / "leo"
+    replacements = {}
+    for filename, pairs in edits.items():
+        lines = (previous / filename).read_text().splitlines(keepends=True)
+        incoming = (source / filename).read_text().splitlines(keepends=True)
+        for anchor, new in pairs:
+            offsets = [i for i, line in enumerate(lines) if line.startswith(anchor)]
+            additions = [line for line in incoming if line.startswith(new)]
+            if (
+                len(offsets) != 1
+                or len(additions) != 1
+                or any(line.startswith(new) for line in lines)
+            ):
+                raise ValueError(f"expected exactly one integration point in {filename}: {anchor}")
+            lines.insert(offsets[0], additions[0])
+        replacements[filename] = "".join(lines)
+    shutil.copytree(args.previous_api, args.new_api)
+    staged = args.new_api / "src" / "leo"
+    for filename, content in replacements.items():
+        (staged / filename).write_text(content)
+    for filename in ("api/adaptive_id_scans.py", "storage/adaptive_id_scans.py"):
+        shutil.copyfile(source / filename, staged / filename)
+
+
+if __name__ == "__main__":
+    main()

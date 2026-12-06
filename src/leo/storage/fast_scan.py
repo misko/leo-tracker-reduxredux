@@ -20,7 +20,10 @@ def safe_id(value):
 
 
 def immutable_json(path, document):
-    content = canonical_json_bytes(document)
+    immutable_bytes(path, canonical_json_bytes(document))
+
+
+def immutable_bytes(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + f".{uuid.uuid4().hex}.partial")
     with temporary.open("xb") as f:
