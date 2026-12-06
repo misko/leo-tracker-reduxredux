@@ -298,6 +298,51 @@ class Receiver:
         return data
 
 
+def _restore_primary(baseline, saved, devices):
+    """Restore the exact observable LO. An AD9361 readback can quantize twice on rewrite."""
+    try:
+        return baseline.restore(saved, *devices)
+    except RuntimeError as exc:
+        if str(exc) != "RX restoration did not read back exactly":
+            raise
+        expected = dict(saved)
+        observed = baseline.snapshot(*devices)
+        if expected["gain_mode"] != "manual":
+            expected.pop("gain")
+            observed.pop("gain")
+        mismatch = {key for key in expected if observed[key] != expected[key]}
+        if mismatch != {"frequency"}:
+            raise
+        target = int(expected["frequency"])
+        delta = target - int(observed["frequency"])
+        if not 0 < abs(delta) <= 12:
+            raise
+        # Search adjacent integer requests on the low/high side indicated by the readback.
+        # The result must exactly equal the saved readback on every verified setting.
+        lo = devices[3]
+        direction = 1 if delta > 0 else -1
+        for step in range(1, 13):
+            requested = target + direction * step
+            lo.attrs["frequency"].value = str(requested)
+            actual = int(baseline.attr(lo, "frequency"))
+            if actual == target:
+                observed = baseline.snapshot(*devices)
+                if expected["gain_mode"] != "manual":
+                    observed.pop("gain")
+                if observed != expected:
+                    raise
+                return dict(
+                    verified=True,
+                    expected=expected,
+                    observed=observed,
+                    restore_lo_request_hz=requested,
+                )
+            if (actual - target) * direction > 0:
+                break
+        lo.attrs["frequency"].value = str(target)
+        raise
+
+
 @contextmanager
 def open_receiver(host, serial, gain_db, baseline, *, receiver_ids=(0,)):
     """The caller owns the station lock. Attest and restore under the serial lock."""
@@ -356,19 +401,41 @@ def open_receiver(host, serial, gain_db, baseline, *, receiver_ids=(0,)):
                     raise RuntimeError("kernel buffer count did not read back as eight")
                 yield receiver
             finally:
+                receiver.restoration = {"verified": False, "expected": saved}
                 try:
-                    if dual:
-                        rx_second.attrs["gain_control_mode"].value = prior_mode
-                        if prior_mode == "manual":
-                            rx_second.attrs["hardwaregain"].value = str(prior_gain)
-                finally:
-                    restored = baseline.restore(saved, *devices)
+                    try:
+                        restored = (
+                            _restore_primary(baseline, saved, devices)
+                            if dual
+                            else baseline.restore(saved, *devices)
+                        )
+                    finally:
+                        # Gain tables depend on the LO. Restore the second lane after
+                        # the common LO returns to the original band.
+                        if dual:
+                            rx_second.attrs["gain_control_mode"].value = prior_mode
+                            if prior_mode == "manual":
+                                rx_second.attrs["hardwaregain"].value = str(prior_gain)
+                            mode = baseline.attr(rx_second, "gain_control_mode")
+                            gain = baseline.number(baseline.attr(rx_second, "hardwaregain"))
+                            receiver.restoration["rx1"] = {
+                                "gain_mode": mode,
+                                "hardware_gain_db": gain,
+                                "expected_mode": prior_mode,
+                                "expected_manual_gain_db": prior_gain
+                                if prior_mode == "manual"
+                                else None,
+                            }
+                            if mode != prior_mode or (
+                                prior_mode == "manual" and gain != prior_gain
+                            ):
+                                raise RuntimeError("second RX gain restoration did not read back")
+                except Exception as exc:
+                    receiver.restoration["error"] = str(exc)
+                    receiver.restoration["observed"] = baseline.snapshot(*devices)
+                    raise
                 if dual:
-                    mode = baseline.attr(rx_second, "gain_control_mode")
-                    gain = baseline.number(baseline.attr(rx_second, "hardwaregain"))
-                    if mode != prior_mode or (prior_mode == "manual" and gain != prior_gain):
-                        raise RuntimeError("second RX gain restoration did not read back")
-                    restored["rx1"] = {"gain_mode": mode, "hardware_gain_db": gain}
+                    restored["rx1"] = receiver.restoration["rx1"]
                 receiver.restoration = restored
         finally:
             ctx.close()

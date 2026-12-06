@@ -24,10 +24,58 @@ from leo.acquisition.adaptive_id import (
     BLOCK_SAMPLES,
     RATE,
     WIDTH,
+    _restore_primary,
     open_receiver,
     read_dwell,
     unpack_dual_metadata,
 )
+
+
+@pytest.mark.parametrize("fault", (None, "bandwidth", "unreachable"))
+def test_exact_lo_readback_after_returning_from_another_tuning(fault):
+    desired = 1_328_046_872
+    requests = []
+
+    # Observed same-radio round trip from an unrelated LO. The original tuning
+    # was 1,328,046,875 requested / 1,328,046,872 actual.
+    class QuantizedLo:
+        @property
+        def value(self):
+            delta = requests[-1] - desired
+            if fault == "unreachable":
+                return str(desired - 2 if delta < 2 else desired + 4)
+            return str(desired - 2 if delta < 2 else desired)
+
+        @value.setter
+        def value(self, request):
+            requests.append(int(request))
+
+    lo = SimpleNamespace(attrs={"frequency": QuantizedLo()})
+    saved = {"frequency": str(desired), "gain_mode": "manual", "gain": 32.0, "bandwidth": "8000000"}
+
+    def restore(*_args):
+        lo.attrs["frequency"].value = str(desired)
+        raise RuntimeError("RX restoration did not read back exactly")
+
+    def snapshot(*_args):
+        out = dict(saved, frequency=lo.attrs["frequency"].value)
+        if fault == "bandwidth":
+            out["bandwidth"] = "4000000"
+        return out
+
+    baseline = SimpleNamespace(
+        restore=restore, snapshot=snapshot, attr=lambda channel, key: channel.attrs[key].value
+    )
+    if fault is None:
+        result = _restore_primary(baseline, saved, (None, None, None, lo, []))
+        assert result["verified"] and result["observed"] == result["expected"] == saved
+        assert result["restore_lo_request_hz"] == desired + 2
+        return
+    with pytest.raises(RuntimeError, match="did not read back exactly"):
+        _restore_primary(baseline, saved, (None, None, None, lo, []))
+    assert requests[-1] == desired
+    if fault == "bandwidth":
+        assert requests == [desired]
 
 
 def native_hold_frame(index, *, mask=15, rx2_gain=40, epoch=17):

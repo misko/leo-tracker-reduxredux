@@ -156,6 +156,7 @@ def test_two_lanes_preserved_and_scored_once_capture_and_replay(
         assert live["receivers"] == pair[role]["receivers"]
         assert pair[role]["quality_flags"] == []
         assert len((d / raw[role]["file"]).read_bytes()) == raw[role]["sample_count"] * 8
+        assert (d / raw[role]["metadata_file"]).suffix == ".sgm1"
     assert pair["id"]["confirmed_ids_low15"] == ([7, 17] if conflicting else [7])
     if clipped:
         assert pair["id"]["receivers"]["0"]["quality_flags"] == ["adc12_clipping"]
